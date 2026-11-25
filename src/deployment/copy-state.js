@@ -33,10 +33,17 @@ function fingerprint(root) {
   return { fingerprint: createHash('sha256').update(parts.join('\n')).digest('hex'), names };
 }
 
+/** A name that can only mean one entry directly inside the skills folder: text, not empty, not `.` or `..`, no separator. */
+const isEntryName = (n) => typeof n === 'string' && n !== '' && n !== '.' && n !== '..' && !/[\\/]/.test(n);
+
+/**
+ * The record beside a copied folder, or null. A record whose list holds any name that could mean more than one entry
+ * (an empty name would be the whole folder) is not trusted at all: refresh and tidy act on these names.
+ */
 function readMarker(dotDir) {
   try {
     const m = JSON.parse(fs.readFileSync(markerPath(dotDir), 'utf8'));
-    return m && m.mode === 'copy' && Array.isArray(m.names) && typeof m.fingerprint === 'string' ? m : null;
+    return m && m.mode === 'copy' && Array.isArray(m.names) && m.names.every(isEntryName) && typeof m.fingerprint === 'string' ? m : null;
   } catch { return null; }
 }
 

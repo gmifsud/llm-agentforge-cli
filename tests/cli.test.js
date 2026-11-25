@@ -176,6 +176,164 @@ test('with AGENTFORGE_VAULT_ROOT set, init and link wire the library when source
   assert.deepEqual(snapshot(alone), before);
 });
 
+/** A home with a vault, one registered source ('extra' is only in it) and a built library. */
+function libraryHome(t) {
+  const root = tempRoot(t);
+  const home = path.join(root, 'home'); fs.mkdirSync(home);
+  const vault = makeVault(root, 'vault', ['own']);
+  const ext = makeVault(root, 'ext', ['extra']);
+  const env = { AGENTFORGE_VAULT_ROOT: vault };
+  assert.equal(cli(['repo', 'add', ext, '--name', 'ext'], { home, env }).code, 0);
+  assert.equal(cli(['repo', 'sync', '--no-fetch'], { home, env }).code, 0);
+  const project = path.join(root, 'proj'); fs.mkdirSync(project);
+  const doctor = () => {
+    const r = cli(['doctor', '--path', project, '--json'], { home, env });
+    const report = JSON.parse(r.out);
+    return { report, wiring: (id) => report.targets.find((x) => x.id === id).wiring, text: () => cli(['doctor', '--path', project], { home, env }).out };
+  };
+  return { root, home, vault, ext, env, project, doctor };
+}
+
+test('doctor says what each skills folder is: library, vault-only, unrelated, partial, copy; and writes nothing', (t) => {
+  const { root, home, vault, env, project, doctor } = libraryHome(t);
+  const skillsOf = (dot) => path.join(project, dot, 'skills');
+  const plainFolder = (dot, entries) => { fs.mkdirSync(skillsOf(dot), { recursive: true }); for (const [n, body] of Object.entries(entries)) { fs.mkdirSync(path.dirname(path.join(skillsOf(dot), n)), { recursive: true }); fs.writeFileSync(path.join(skillsOf(dot), n), body); } };
+
+  assert.equal(cli(['link', '--path', project, '--target', 'codex'], { home, env }).code, 0);          // library link
+  assert.equal(cli(['link', '--path', project, '--target', 'gemini', '--vault', vault], { home, env }).code, 0); // vault only
+  plainFolder('.claude', { 'a.zip': 'z', 'notes.txt': 'n', 'mine/SKILL.md': '---\nname: mine\n---\n' });          // unrelated
+  plainFolder('.cursor', { 'own/SKILL.md': '---\nname: own\n---\n' });                                            // partial
+  assert.equal(cli(['link', '--path', project, '--target', 'generic', '--link', 'copy'], { home, env }).code, 0); // fresh copy
+
+  const before = snapshot(root);
+  const { report, wiring, text } = doctor();
+  assert.deepEqual(snapshot(root), before, 'doctor writes nothing');
+
+  assert.deepEqual([wiring('codex').kind, wiring('codex').mark, wiring('codex').fix], ['library-link', '✓', null]);
+  assert.deepEqual([wiring('gemini').kind, wiring('gemini').mark], ['vault-link', '!']);
+  assert.deepEqual(wiring('gemini').fix, ['link', '--path', project, '--target', 'gemini', '--force']);
+  assert.deepEqual([wiring('claude').kind, wiring('claude').mark], ['unrelated-directory', '!']);
+  assert.equal(wiring('claude').detail.entries, 3);
+  assert.equal(wiring('claude').detail.shared, 0);
+  assert.deepEqual(wiring('claude').fix, ['link', '--path', project, '--target', 'claude']);
+  assert.deepEqual([wiring('cursor').kind, wiring('cursor').mark], ['partial-directory', '!']);
+  assert.equal(wiring('cursor').detail.incoming, 1, 'the library skill the folder lacks');
+  assert.deepEqual([wiring('generic').kind, wiring('generic').mark], ['copy', '~']);
+  for (const id of ['claude', 'cursor', 'gemini']) assert.ok(!wiring(id).fix.includes('--no-preserve'));
+  assert.equal(report.targets.find((x) => x.id === 'claude').linkHealth, 'directory (3 entries)', 'linkHealth keeps its old text');
+
+  assert.deepEqual(report.notIncluded, { skills: 1, sources: 1, names: ['extra'] });
+  const out = text();
+  assert.match(out, /1 skill from 1 injected repo is not included/);
+  assert.match(out, /claude\s+doc:.\s+link:!\s+unrelated folder/);
+  assert.match(out, /gemini\s+doc:.\s+link:!\s+link to the vault only/);
+  assert.match(out, /fix: agentforge link --path \S+ --target gemini --force/);
+  assert.match(out, /use a set/, 'reaching a project is not the same as fitting the listing budget');
+  assert.equal(report.ok, true, 'wiring findings inform; they do not fail doctor');
+});
+
+test('doctor: a stale copy is flagged and its fix refreshes it; a set link is a tick', (t) => {
+  const { home, vault, env, project, doctor } = libraryHome(t);
+  assert.equal(cli(['link', '--path', project, '--target', 'generic', '--link', 'copy'], { home, env }).code, 0);
+  assert.equal(doctor().wiring('generic').mark, '~');
+  fs.writeFileSync(path.join(vault, 'own', 'SKILL.md'), '---\nname: own\ndescription: changed\n---\n');
+  assert.equal(cli(['repo', 'sync', '--no-fetch'], { home, env }).code, 0);
+  const stale = doctor().wiring('generic');
+  assert.deepEqual([stale.kind, stale.mark, stale.detail.copyState], ['copy', '!', 'stale']);
+  assert.deepEqual(stale.fix, ['link', '--path', project, '--target', 'generic', '--link', 'copy']);
+
+  assert.equal(cli(['set', 'create', 'small', '--include', 'skill:own'], { home, env }).code, 0);
+  assert.equal(cli(['link', '--path', project, '--target', 'codex', '--set', 'small'], { home, env }).code, 0);
+  const set = doctor().wiring('codex');
+  assert.deepEqual([set.kind, set.mark, set.fix], ['set-link', '✓', null]);
+});
+
+test('the fix doctor prints for an unrelated folder keeps every file and leaves doctor with nothing more to say', (t) => {
+  const { home, env, project, doctor } = libraryHome(t);
+  const skills = path.join(project, '.claude', 'skills');
+  fs.mkdirSync(path.join(skills, 'mine'), { recursive: true });
+  fs.writeFileSync(path.join(skills, 'mine', 'SKILL.md'), '---\nname: mine\n---\nMY OWN');
+  fs.writeFileSync(path.join(skills, 'notes.zip'), 'zip');
+  const mine = snapshot(skills);
+
+  const before = doctor().wiring('claude');
+  assert.equal(before.kind, 'unrelated-directory');
+  const preview = cli([...before.fix, '--dry-run'], { home, env });
+  assert.equal(preview.code, 0, preview.err);
+  assert.deepEqual(snapshot(skills), mine, 'a preview writes nothing');
+
+  const run = cli(before.fix, { home, env });
+  assert.equal(run.code, 0, run.err);
+  assert.equal(fs.readFileSync(path.join(skills, 'mine', 'SKILL.md'), 'utf8').endsWith('MY OWN'), true);
+  assert.equal(fs.readFileSync(path.join(skills, 'notes.zip'), 'utf8'), 'zip');
+  assert.ok(fs.existsSync(path.join(skills, 'extra', 'SKILL.md')) && fs.existsSync(path.join(skills, 'own', 'SKILL.md')), 'the library skills arrived');
+
+  const after = doctor().wiring('claude');
+  assert.deepEqual([after.kind, after.mark, after.fix], ['copy', '~', null], 'known as a copy now, not unrelated');
+  assert.equal(after.detail.names, 2, 'it owns the two skills it copied, not the owner\'s');
+
+  const again = cli(['link', '--path', project, '--target', 'claude'], { home, env });
+  assert.equal(again.code, 0, again.err);
+  assert.match(again.out, /nothing to merge|up to date/);
+});
+
+test('doctor: with no registered source a link to the vault is correct, and nothing is reported as missing', (t) => {
+  const root = tempRoot(t);
+  const home = path.join(root, 'home'); fs.mkdirSync(home);
+  const vault = makeVault(root, 'vault', ['own']);
+  const project = path.join(root, 'proj'); fs.mkdirSync(project);
+  const env = { AGENTFORGE_VAULT_ROOT: vault };
+  assert.equal(cli(['link', '--path', project, '--target', 'claude'], { home, env }).code, 0);
+  const report = JSON.parse(cli(['doctor', '--path', project, '--json'], { home, env }).out);
+  const claude = report.targets.find((x) => x.id === 'claude').wiring;
+  assert.deepEqual([claude.kind, claude.mark, claude.fix], ['vault-link', '✓', null]);
+  assert.equal(report.notIncluded, null);
+});
+
+test('link --user wires the folder every project of one agent reads, keeps what is there, and writes no .gitignore', (t) => {
+  const { root, home, env } = libraryHome(t);
+  assert.equal(cli(['set', 'create', 'small', '--include', 'skill:own'], { home, env }).code, 0);
+  const personal = path.join(home, '.agents', 'skills');
+  fs.mkdirSync(path.join(personal, 'mine'), { recursive: true });
+  fs.writeFileSync(path.join(personal, 'mine', 'SKILL.md'), '---\nname: mine\n---\nMY OWN');
+  const before = snapshot(root);
+
+  const preview = cli(['link', '--user', '--target', 'generic', '--set', 'small', '--dry-run'], { home, env });
+  assert.equal(preview.code, 0, preview.err);
+  assert.match(preview.out, new RegExp(`merge 1 missing entr`.replace('merge', 'would merge')));
+  assert.deepEqual(snapshot(root), before, 'a preview writes nothing');
+
+  const run = cli(['link', '--user', '--target', 'generic', '--set', 'small'], { home, env });
+  assert.equal(run.code, 0, run.err);
+  assert.ok(fs.existsSync(path.join(personal, 'own', 'SKILL.md')), 'the set\'s skill arrived');
+  assert.ok(!fs.existsSync(path.join(personal, 'extra')), 'and only the set\'s');
+  assert.equal(fs.readFileSync(path.join(personal, 'mine', 'SKILL.md'), 'utf8').endsWith('MY OWN'), true, 'the owner\'s skill is untouched');
+  assert.ok(fs.existsSync(path.join(home, '.agents', '.agentforge-skills.json')), 'what it copied is recorded');
+  assert.ok(!fs.existsSync(path.join(home, '.gitignore')), 'nothing is written to a .gitignore in the home folder');
+  assert.ok(!fs.existsSync(path.join(home, 'AGENTS.md')), 'and no instruction file');
+});
+
+test('link --user never replaces the folder: --no-preserve is refused, and nothing in the home folder changes', (t) => {
+  const { root, home, env } = libraryHome(t);
+  const personal = path.join(home, '.agents', 'skills', 'mine');
+  fs.mkdirSync(personal, { recursive: true });
+  fs.writeFileSync(path.join(personal, 'SKILL.md'), '---\nname: mine\n---\nMY OWN');
+  const before = snapshot(root);
+  const r = cli(['link', '--user', '--target', 'generic', '--force', '--no-preserve'], { home, env });
+  assert.equal(r.code, 2, r.out + r.err);
+  assert.match(r.err, /no-preserve/);
+  assert.deepEqual(snapshot(root), before);
+});
+
+test('link --user needs a target, refuses --path, and says the whole library is a lot for every session', (t) => {
+  const { home, env, project } = libraryHome(t);
+  assert.equal(cli(['link', '--user'], { home, env }).code, 2, 'which agent?');
+  assert.equal(cli(['link', '--user', '--target', 'generic', '--path', project], { home, env }).code, 2, 'user level or a project, not both');
+  const whole = cli(['link', '--user', '--target', 'generic', '--dry-run'], { home, env });
+  assert.equal(whole.code, 0, whole.err);
+  assert.match(whole.out, /every session|use a set/i);
+});
+
 test('link refuses a --path that is not an existing folder, and init refuses one that is a file; neither creates anything', (t) => {
   const root = tempRoot(t);
   const home = path.join(root, 'home'); fs.mkdirSync(home);

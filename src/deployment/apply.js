@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { inspectDestination, removeLinkOnly, createDirectoryLink } = require('../infra/fs-inspect');
 const { refused } = require('../domain/errors');
+const { readMarker } = require('./copy-state');
 
 /**
  * The only module that mutates a project. Every action re-validates its
@@ -81,7 +82,11 @@ function applyPlan(plan, { dryRun = false } = {}) {
           copied.push(name);
         }
         // The record names only what was really copied, so a later refresh can never remove something that is the user's.
-        if (a.marker) writeMarker({ ...a.marker, data: { ...a.marker.data, names: copied } });
+        // Names from an earlier merge stay: replacing them would leave those copies looking like the owner's own.
+        if (a.marker) {
+          const earlier = readMarker(path.dirname(a.marker.file));
+          writeMarker({ ...a.marker, data: { ...a.marker.data, names: [...new Set([...(earlier ? earlier.names : []), ...copied])].sort() } });
+        }
         break;
       }
 
@@ -92,6 +97,20 @@ function applyPlan(plan, { dryRun = false } = {}) {
           throw refused('STALE_PLAN', `${a.destination} now points at ${st.target}, expected ${a.expectedTarget}`);
         }
         removeLinkOnly(a.destination);
+        break;
+      }
+
+      case 'move': {
+        // Nothing is deleted by a tidy: what leaves a project is moved to a place that keeps it, so it can be put back.
+        if (inspectDestination(a.destination).kind === 'missing') throw refused('STALE_PLAN', `${a.destination} is gone; nothing to move`);
+        if (inspectDestination(a.to).kind !== 'missing') throw refused('STALE_PLAN', `${a.to} already exists; refusing to overwrite it`);
+        fs.mkdirSync(path.dirname(a.to), { recursive: true });
+        try { fs.renameSync(a.destination, a.to); } catch (e) {
+          if (e.code !== 'EXDEV') throw e;
+          // Another drive: copy it whole (links stay links), and only then remove the original. rmSync never follows a link.
+          fs.cpSync(a.destination, a.to, { recursive: true, dereference: false, verbatimSymlinks: true, errorOnExist: true });
+          fs.rmSync(a.destination, { recursive: true });
+        }
         break;
       }
 
@@ -138,6 +157,7 @@ function describeAction(a) {
     case 'refresh-copy': return `refresh the copy in ${a.destination} from ${a.source} (${a.entries.length} skills; yours are kept)`;
     case 'copy-entries': return `merge ${a.entries.length} missing entr${a.entries.length === 1 ? 'y' : 'ies'} into ${a.destination} (keeping ${a.kept})`;
     case 'remove-link': return `remove link ${a.destination} (-> ${a.expectedTarget})`;
+    case 'move': return `move ${a.destination} -> ${a.to}`;
     case 'remove-directory': return `remove directory ${a.destination}`;
     case 'append-gitignore': return `append to ${a.destination}: ${a.lines.join(', ')}`;
     default: return JSON.stringify(a);

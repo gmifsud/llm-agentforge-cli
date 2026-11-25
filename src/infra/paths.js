@@ -24,6 +24,8 @@ function createPaths({ homedir, platform = process.platform, scriptDir }) {
     mergedSkills: path.join(agentforgeDir, 'merged-skills'),
     viewsDir: path.join(agentforgeDir, 'views'),
     setAsideDir: path.join(agentforgeDir, 'set-aside'),
+    tidiedDir: path.join(agentforgeDir, 'tidied'),
+    adaptedDir: path.join(agentforgeDir, 'adapted'),
     keptDir: path.join(agentforgeDir, 'kept'),
     templatesDir: scriptDir ? path.join(scriptDir, 'templates') : undefined,
     // The same on every machine, and inside agentforge's own folder. A real vault is configured, not guessed.
@@ -147,5 +149,6 @@ module.exports = {
   atomicWrite,
   resolveDeployRoot,
   resolvePrimarySource,
+  registeredSources,
   DEPLOY_ORIGIN,
 };

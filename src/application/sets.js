@@ -55,7 +55,11 @@ function describeEntries(entries) {
   return entries.map((e) => {
     let fields = {};
     try { fields = parseFrontmatter(fs.readFileSync(path.join(e.absolutePath, 'SKILL.md'), 'utf8')).fields || {}; } catch { /* no readable front matter: no category */ }
-    return { ...e, category: typeof fields.category === 'string' ? fields.category.trim() : '', description: typeof fields.description === 'string' ? fields.description : '' };
+    const category = typeof fields.category === 'string' ? fields.category.trim() : '';
+    const description = typeof fields.description === 'string' ? fields.description : '';
+    // A Nodus skill's own file has no frontmatter: it counts by what its adapted copy will say (see src/application/adapt.js).
+    if (e.adapted) return { ...e, category: e.adaptedCategory || category, description: e.adaptedDescription || description };
+    return { ...e, category, description };
   });
 }
 

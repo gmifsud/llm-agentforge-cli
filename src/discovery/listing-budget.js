@@ -35,4 +35,24 @@ function estimateListing(skills, { budgetChars, contextTokens = DEFAULT_CONTEXT_
   };
 }
 
-module.exports = { estimateListing, DEFAULT_CONTEXT_TOKENS, PER_ENTRY_CAP };
+/**
+ * Where one skill stands in that listing, by the same rule as the estimate (shortest descriptions first). Equal lengths
+ * go by name so the answer never depends on the order the skills were given in. Null when the skill is not in the list.
+ * 'at-risk' is a floor, not a promise: the tool drops the least used first, and we cannot know which those are.
+ */
+function describeListing(skills, name, { budgetChars, contextTokens = DEFAULT_CONTEXT_TOKENS, perEntryCap = PER_ENTRY_CAP } = {}) {
+  const budget = budgetChars ?? Math.round(contextTokens * BUDGET_FRACTION * CHARS_PER_TOKEN);
+  const rows = skills.map((s) => ({ name: s.name, chars: Math.min((s.description || '').length, perEntryCap) }));
+  const mine = rows.find((r) => r.name === name);
+  if (!mine) return null;
+  if (mine.chars === 0) return { status: 'no-description', chars: 0, budgetChars: budget };
+  let used = 0;
+  for (const r of rows.filter((x) => x.chars > 0).sort((a, b) => a.chars - b.chars || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    if (used + r.chars > budget) break;
+    used += r.chars;
+    if (r === mine) return { status: 'shown', chars: mine.chars, budgetChars: budget };
+  }
+  return { status: 'at-risk', chars: mine.chars, budgetChars: budget };
+}
+
+module.exports = { estimateListing, describeListing, DEFAULT_CONTEXT_TOKENS, PER_ENTRY_CAP };

@@ -29,7 +29,7 @@ function safeUser() { try { return os.userInfo().username; } catch { return 'unk
  * Targets that share a folder (generic and antigravity both use .agents) get one
  * skills folder between them; it is a copy if any of them cannot follow links.
  */
-function planProject({ projectRoot, targetSelector, vars, templatesDir, vaultRoot, linkType, preserve, force, platform, withDoc = true }) {
+function planProject({ projectRoot, targetSelector, vars, templatesDir, vaultRoot, linkType, preserve, force, platform, withDoc = true, gitignore = true }) {
   const root = path.resolve(projectRoot);
   const plans = [];
   const seenDocs = new Set();
@@ -49,7 +49,7 @@ function planProject({ projectRoot, targetSelector, vars, templatesDir, vaultRoo
     } else {
       plannedDirs.set(target.dir, target.id);
       planSkillsLink(plan, { projectRoot: root, target, vaultRoot, linkType, preserve, force, platform, copy: needsCopy.has(target.dir) });
-      planGitignore(plan, { projectRoot: root, target });
+      if (gitignore) planGitignore(plan, { projectRoot: root, target });
     }
     plans.push(plan);
   }

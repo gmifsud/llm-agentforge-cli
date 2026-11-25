@@ -3,6 +3,7 @@
 const { execFileSync } = require('node:child_process');
 const { failure, usage } = require('../domain/errors');
 const { isGitUrl } = require('../domain/source-id');
+const { parseWorktrees } = require('../domain/worktrees');
 
 /**
  * All git calls go through here: executable + argument array, never a shell string.
@@ -38,6 +39,10 @@ function createGit({ runner = defaultRunner } = {}) {
     },
     revision(dir) {
       try { return run(['rev-parse', '--short', 'HEAD'], { cwd: dir }).trim(); } catch { return undefined; }
+    },
+    /** Every worktree of the repository `dir` belongs to, main one first. Null when `dir` is not in a repository or git is missing. */
+    worktrees(dir) {
+      try { return parseWorktrees(run(['worktree', 'list', '--porcelain'], { cwd: dir })); } catch { return null; }
     },
   };
 }

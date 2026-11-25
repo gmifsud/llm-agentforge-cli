@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseFrontmatter, rewriteFrontmatter, lintSkill, findShadows } = require('../src/discovery/skill-lint');
-const { estimateListing } = require('../src/discovery/listing-budget');
+const { estimateListing, describeListing } = require('../src/discovery/listing-budget');
 const { tempRoot } = require('./helpers');
 
 function skill(root, folder, text) {
@@ -77,6 +77,22 @@ test('listing budget: names always fit; counts how many descriptions cannot', ()
   // Budget from a context window: 1% of tokens, about four characters per token.
   assert.equal(estimateListing([], { contextTokens: 200000 }).budgetChars, 8000);
   assert.equal(estimateListing([], { contextTokens: 1000000 }).budgetChars, 40000);
+});
+
+test('describeListing: one skill is shown, at risk or without a description, by the same shortest-first rule as the estimate', () => {
+  const skills = [{ name: 'long', description: 'x'.repeat(300) }, { name: 'short', description: 'y'.repeat(10) }, { name: 'mid', description: 'z'.repeat(40) }, { name: 'none', description: '' }];
+  const at = (name, budgetChars) => describeListing(skills, name, { budgetChars });
+  assert.equal(at('short', 60).status, 'shown');
+  assert.equal(at('mid', 60).status, 'shown', '10 + 40 fit in 60');
+  assert.equal(at('long', 60).status, 'at-risk');
+  assert.equal(at('none', 60).status, 'no-description');
+  assert.equal(describeListing(skills, 'absent', { budgetChars: 60 }), null);
+  // It agrees with the estimate on how many are shown.
+  const shown = ['long', 'short', 'mid'].filter((n) => at(n, 60).status === 'shown').length;
+  assert.equal(shown, estimateListing(skills, { budgetChars: 60 }).kept);
+  // Equal lengths are ordered by name, so the answer is the same whichever way the list is given.
+  const twins = [{ name: 'b', description: 'x'.repeat(30) }, { name: 'a', description: 'x'.repeat(30) }];
+  assert.deepEqual([describeListing(twins, 'a', { budgetChars: 30 }).status, describeListing(twins, 'b', { budgetChars: 30 }).status], ['shown', 'at-risk']);
 });
 
 test('rewriteFrontmatter changes only name and description and keeps CRLF and BOM', () => {

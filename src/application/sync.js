@@ -1,6 +1,9 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { loadRegistry, loadConfig, resolvePrimarySource } = require('../infra/paths');
+const { planAdaptation } = require('./adapt');
 const { fetchSources, cacheRootFor } = require('./sources');
 const { computeView, materializeView } = require('../deployment/build-view');
 const { readLock, revisionLookup, snapshot, writeLock, diffLock } = require('./lock');
@@ -30,6 +33,11 @@ function libraryFrom({ paths, config, primaryRoot, forceExternal }) {
     kept: config.kept || [],
     keptDir: paths.keptDir,
   });
+  // Skills in the Nodus layout: a prompt-only one is adapted into a copy with frontmatter, one that needs Nodus is left out.
+  const adaptation = planAdaptation(view.entries);
+  view.entries = adaptation.entries;
+  view.adaptations = adaptation.adaptations;
+  view.notAdapted = adaptation.notAdapted;
   return { config, primaryRoot, registry, view };
 }
 
@@ -50,10 +58,16 @@ function syncView({ paths, env, cliVault, forceExternal = false, fetch = true, d
   const result = { primaryRoot, viewDir: paths.mergedSkills, fetch: fetchResults, view };
   const keptResult = { built: view.kept.map((k) => k.name), droppedLinks: [], missing: view.keptMissing.map((k) => k.name), blocked: view.keptBlocked.map((k) => ({ name: k.name, reason: k.reason })) };
   result.kept = keptResult;
+  // Adapted copies: reported on a dry run, written on a real build (a dry run keeps each entry's original path).
+  const adaptedResult = { built: view.adaptations.map((a) => a.name), droppedLinks: [], notAdapted: view.notAdapted };
+  result.adapted = adaptedResult;
   if (dryRun) result.lock = record(take());
   else {
-    // Kept copies first: the library links to them, and a refusal here leaves the old library as it was.
+    // Kept and adapted copies first: the library links to them, and a refusal here leaves the old library as it was.
     Object.assign(keptResult, materializeKept(paths.keptDir, view.kept));
+    // An adapted folder that no source needs any more is emptied by building an empty one; if there never was one, none is made.
+    if (view.adaptations.length || fs.existsSync(paths.adaptedDir)) Object.assign(adaptedResult, materializeKept(paths.adaptedDir, view.adaptations));
+    for (const e of view.entries) if (e.adapted) e.absolutePath = path.join(paths.adaptedDir, e.name);
     // Read after the kept copies are regenerated, so a kept copy is recorded as this build made it.
     const skills = take();
     result.lock = record(skills);

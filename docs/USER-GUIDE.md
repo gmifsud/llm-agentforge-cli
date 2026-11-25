@@ -266,7 +266,15 @@ agentforge doctor            # this project
 agentforge doctor --json     # for scripts; exit 1 if the vault is unusable or a link is broken
 ```
 
-Doctor distinguishes *present* from *healthy*: a dangling link shows as `✗ broken` with the dead target, not as a tick.
+Doctor distinguishes *present* from *healthy*: a dangling link shows as `✗ broken` with the dead target, not as a tick. It also says what each agent's folder is (a link to the library or a set, a link to the vault only, a copy, or a folder that is not the library), and for anything not right it prints the exact `link` command that fixes it. Those commands only ever merge into a plain folder or repoint a link; the one that replaces a folder (`--force --no-preserve`) is never suggested.
+
+**A skill is missing in one agent.** Ask the tool why:
+
+```
+agentforge explain brainstorming --target codex --path .
+```
+
+It names the first step that loses the skill (not in any source, rejected by the merge, left out of the set the agent reads, not in that agent's folder, a `SKILL.md` the tool will not load because it has no frontmatter, shadowed by a personal skill, or a description likely cut from the listing) and prints the command that fixes it. A same-name clash is shown as a caveat, with which copy is used. Exit 0 means the skill reaches the agent; 1 means it does not. It reads only and asks no model.
 
 To ask the tools themselves, not just look at the links:
 

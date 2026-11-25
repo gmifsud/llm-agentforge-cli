@@ -86,6 +86,12 @@ Found later: Codex lists a skill once per folder that holds a copy of it. The Ba
 - Acceptance: on the Backend repo, `tidy --dry-run` lists the 7 folders and what it would do to each; after `--apply`, `$plan` shows each skill once; `tidy --undo` restores the removed links and copies exactly.
 - Tests: temp git repo with several worktrees (`git worktree add`), one of each wiring kind, a plain folder with an own skill (must be left alone), a plain folder of identical copies (removed), differing content (left alone), manifest and undo round trip, dry run leaves the tree byte-identical.
 
+### Step 6 (found during Step 2): sources that are not in Agent Skills format. FR14.
+
+`nodus-research-skill-marketplace` holds 25 skills whose `SKILL.md` is plain instructions with no frontmatter; name, description and category live in a sibling `skill.json` (the Nodus app's format). Claude Code falls back to the folder name; Codex, Gemini and Cursor do not load them (`NO_FRONTMATTER`, `doctor` reports 25). Some also declare Nodus-only capabilities (`nodus:genomics`, `nodus:legal`) and cannot work in any agent; others (`"capabilities": [], "tools": []`, for example `action-planner`) are pure prompts and would.
+
+- **FR14** `doctor` and `explain` recognise this shape ("N skills from <source> are in Nodus format"). Pure-prompt skills get an adapted copy under `~/.agentforge/` whose frontmatter is built from `skill.json` (reusing `rewriteFrontmatter` and the kept-copy build, source never edited). Skills that declare capabilities or tools are left out of the library, with the reason listed. Acceptance: after a rebuild, `doctor` reports no `NO_FRONTMATTER` for the adapted skills, and the capability-bound ones are named as skipped.
+
 ## 5. Behaviour changes to announce
 
 - A project already linked to the vault stops on `link` (exit 3) until `--force`; `--force` removes the link only.

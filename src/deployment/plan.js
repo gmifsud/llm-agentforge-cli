@@ -126,7 +126,8 @@ function planSkillsLink(plan, { projectRoot, target, vaultRoot, linkType, preser
         const incoming = fs.readdirSync(vaultRoot).filter((e) => !existing.has(IS_WIN ? e.toLowerCase() : e));
         const kept = dest.entries.length;
         if (incoming.length === 0) plan.notes.push(`${target.dir}/skills: preserved ${kept} existing entries; nothing to merge`);
-        else plan.actions.push({ kind: 'copy-entries', destination: linkPath, source: vaultRoot, entries: incoming, kept });
+        // What a merge copies is recorded, so the folder is known as a copy of the library and can be refreshed later.
+        else plan.actions.push({ kind: 'copy-entries', destination: linkPath, source: vaultRoot, entries: incoming, kept, marker: markerFor() });
         return plan;
       }
       if (!force) {

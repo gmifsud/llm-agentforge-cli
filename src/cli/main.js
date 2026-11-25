@@ -7,6 +7,11 @@ const os = require('node:os');
 const { parseArgs } = require('./args');
 const { AgentforgeError, usage, refused } = require('../domain/errors');
 const { createPaths, loadConfig, resolveDeployRoot } = require('../infra/paths');
+const { WIRING, MARK } = require('../domain/wiring');
+const { describeWirings, notIncluded, wiringFacts } = require('../application/wiring');
+const { inspectRepo } = require('../application/worktrees');
+const { planTidy, applyTidy, undoTidy, OP } = require('../application/tidy');
+const { explainSkill, STATUS } = require('../application/explain');
 const { createGit } = require('../infra/git');
 const { buildVars, planProject, inspectProject } = require('../application/project');
 const { inspectLibrary } = require('../application/health');
@@ -15,7 +20,8 @@ const { applyPlan, describeAction } = require('../deployment/apply');
 const { addSource, removeSource, listSources, fetchSources } = require('../application/sources');
 const { syncView, computeLibrary } = require('../application/sync');
 const sets = require('../application/sets');
-const { parseRule, resolveSet } = require('../domain/sets');
+const { parseRule, resolveSet, validateSetName } = require('../domain/sets');
+const { suggestSet } = require('../application/suggest-set');
 const { planChecks, runChecks } = require('../application/check');
 const { loadSavedProjects } = require('../infra/projects');
 
@@ -28,7 +34,18 @@ Usage:
                     [--link junction|symlink|copy|none|auto] [--dry-run] [--force] [--no-preserve]
   agentforge link   [--path P] [--target T] [--vault V | --set NAME] [--link L] [--dry-run] [--force] [--no-preserve]
                                              --set points the agent at a set instead of the whole library
+                                             --user (needs --target, not --path) wires the folder every project of
+                                             that agent reads, for example ~/.agents/skills; it keeps what is there
   agentforge doctor [--path P] [--vault V] [--json]
+  agentforge tidy   [--path P] [--target T] [--include-edited] [--apply] [--json]
+                    [--undo ID|last]  for a repository with many worktrees, once the agent has a user-level folder
+                                             (link --user --target T --set NAME): removes the per-worktree folders that
+                                             are provably agentforge's. Shows the plan unless --apply. Deletes nothing:
+                                             links are removed, everything else is moved to ~/.agentforge/tidied/ID,
+                                             and --undo puts it all back.
+  agentforge explain <skill> [--path P] [--target T] [--json]
+                                             why a skill does or does not reach an agent in a project: names the
+                                             first step that loses it, and the command that fixes it. Reads only.
   agentforge verify [--path P] [--target T] [--tool claude|codex|gemini|cursor|antigravity] [--json]
                                              ask the agent tool itself whether it sees the wired skills
   agentforge update [--vault V] [--force] [--no-fetch] [--dry-run]
@@ -40,6 +57,9 @@ Usage:
                                              a set is a shortlist of the library, so an agent sees all of its skill
                                              descriptions. type is skill, name (orcaflex-*), source or category.
                                              Excludes apply after includes. The set is built at once.
+  agentforge set suggest [--prefer cat1,cat2] [--budget N] [--name NAME] [--json]
+                                             what each category costs against the listing budget; with --prefer it
+                                             fills the budget in that order and prints the set create command
   agentforge set list [--json]               every set and how many skills it holds
   agentforge set show <name> [--json]        its rules, its skills, and how much of its listing an agent will see
   agentforge set build [name]                rebuild sets from the library (update does this too)
@@ -109,9 +129,13 @@ function run(argv, {
       case 'link':
         return cmdProject(command, { paths, env, platform, cwd, opts, log, elog });
       case 'doctor':
-        return cmdDoctor({ paths, env, cwd, opts, log, elog, stdout });
+        return cmdDoctor({ paths, env, cwd, opts, log, elog, stdout, git: gitClient });
       case 'verify':
         return cmdVerify({ cwd, opts, log, elog, stdout });
+      case 'explain':
+        return cmdExplain(positional, { paths, env, cwd, opts, log, elog, stdout });
+      case 'tidy':
+        return cmdTidy({ paths, env, cwd, opts, log, elog, stdout, git: gitClient });
       case 'update':
         return cmdSync('agentforge update', { paths, env, opts, log, elog, git: gitClient });
       case 'check':
@@ -149,7 +173,17 @@ const SUPERSEDED_SETTING = { env: 'AGENTFORGE_VAULT_ROOT', config: '"vaultRoot" 
 const supersededNotice = (setting) => `${SUPERSEDED_SETTING[setting]} is your primary vault for "repo sync"; projects are wired to the merged library because sources are registered. Pass --vault to wire the vault alone.`;
 
 function cmdProject(command, { paths, env, platform, cwd, opts, log, elog }) {
-  const projectRoot = path.resolve(cwd, opts.path || '.');
+  // --user wires the folder that every project of one agent reads (for example ~/.agents/skills), so the home folder
+  // stands in for the project. It writes no .gitignore and no instruction file there.
+  const userLevel = Boolean(opts.user);
+  if (userLevel) {
+    if (command !== 'link') throw usage('--user is for link: it wires the skills folder every project of an agent reads');
+    if (opts.path) throw usage('--user and --path cannot be combined: --user is your home folder, --path is one project');
+    if (!opts.target) throw usage('--user needs --target, for example --target generic (the .agents folder that Codex and Gemini read)');
+    // Replacing the folder would remove your own personal skills, with nothing kept. Merging keeps them.
+    if (opts.noPreserve) throw usage('--user and --no-preserve cannot be combined: that would replace your personal skills folder. --user merges into it and keeps what is there.');
+  }
+  const projectRoot = userLevel ? paths.homedir : path.resolve(cwd, opts.path || '.');
   // `init` starts a new project and may make its folder; `link` only changes a project that exists. A relative --path is
   // read from where the command runs, so a typo or a repeated folder name would otherwise make stray folders.
   if (command === 'link' ? !isDirectory(projectRoot) : fs.existsSync(projectRoot) && !isDirectory(projectRoot)) {
@@ -171,11 +205,12 @@ function cmdProject(command, { paths, env, platform, cwd, opts, log, elog }) {
   if (dryRun) log.warn('Mode    : DRY RUN — nothing will be written');
   for (const w of warnings) log.warn(w);
   if (supersedes) log.grey(supersededNotice(supersedes));
+  if (userLevel && !opts.set) log.warn('user level with the whole library: every session of that agent will carry every description, and most will not fit. Use a set: --set NAME');
   log.raw('');
 
   const plans = planProject({
     projectRoot, targetSelector: opts.target, vars, templatesDir: paths.templatesDir,
-    vaultRoot, linkType: opts.link, preserve, force: Boolean(opts.force), platform, withDoc: command === 'init',
+    vaultRoot, linkType: opts.link, preserve, force: Boolean(opts.force), platform, withDoc: command === 'init', gitignore: !userLevel,
   });
 
   let exit = 0;
@@ -199,7 +234,7 @@ function cmdProject(command, { paths, env, platform, cwd, opts, log, elog }) {
 
 // ─── doctor ──────────────────────────────────────────────────────────────────
 
-function cmdDoctor({ paths, env, cwd, opts, log, elog, stdout }) {
+function cmdDoctor({ paths, env, cwd, opts, log, elog, stdout, git }) {
   const projectRoot = path.resolve(cwd, opts.path || '.');
   const config = loadConfig(paths);
   const { root: vaultRoot, origin, supersedes, warnings } = resolveDeployRoot({ cliVault: opts.vault, env, paths, config });
@@ -209,6 +244,15 @@ function cmdDoctor({ paths, env, cwd, opts, log, elog, stdout }) {
   report.warnings = warnings;
   for (const t of report.targets) t.reads = t.link.kind === 'link' ? sets.readsOf(paths, t.link.resolvedTarget) : { kind: 'other' };
   report.library = report.vault.ok ? inspectLibrary({ root: vaultRoot, homedir: paths.homedir, config }) : null;
+
+  // What each folder really is. --vault here means the deploy root, so the primary vault is worked out without it.
+  const { primaryRoot, registered } = wiringFacts({ paths, env, config });
+  const wirings = describeWirings({ report, paths, primaryRoot, libraryRoot: vaultRoot, registered });
+  for (const t of report.targets) t.wiring = wirings[t.id];
+  const vaultOnly = report.targets.some((t) => t.wiring.kind === WIRING.VAULT_LINK && t.wiring.mark === MARK.NOTICE);
+  report.notIncluded = vaultOnly && primaryRoot ? attempt(() => notIncluded({ paths, env, primaryRoot })) || null : null;
+  // Other worktrees of this repository: an agent lists a skill once for every skills folder it finds.
+  report.worktrees = attempt(() => inspectRepo({ paths, env, projectRoot, git, cliVault: opts.vault })) || null;
 
   if (opts.json) { stdout.write(JSON.stringify(report, null, 2) + '\n'); return report.ok ? 0 : 1; }
 
@@ -226,14 +270,128 @@ function cmdDoctor({ paths, env, cwd, opts, log, elog, stdout }) {
 
   if (report.library) printLibraryHealth(report.library, log);
   log.raw('');
+  let fixes = 0;
   for (const t of report.targets) {
     const docMark = t.docExists ? '✓' : '·';
-    const linkMark = t.link.kind === 'missing' ? '·' : t.linkHealth === 'broken' || t.linkHealth.startsWith('file') ? '✗' : '✓';
-    log.info(`${t.id.padEnd(12)}  doc:${docMark}  link:${linkMark}  ${t.link.kind === 'missing' ? '' : t.linkHealth}`);
+    log.info(`${t.id.padEnd(12)}  doc:${docMark}  link:${t.wiring.mark}  ${t.link.kind === 'missing' ? '' : t.wiring.summary}`);
     if (t.link.kind === 'link') log.grey(`               ↳ ${t.link.broken ? 'BROKEN → ' : '→ '}${t.link.resolvedTarget || t.link.target}`);
     if (t.reads.kind === 'set') log.grey(`               ↳ reads set ${t.reads.name}`);
+    if (t.wiring.fix) { fixes++; log.grey(`               ↳ fix: agentforge ${t.wiring.fix.map(shellArg).join(' ')}`); }
+    if (t.wiring.fix && (t.wiring.kind === WIRING.UNRELATED || t.wiring.kind === WIRING.PARTIAL)) {
+      log.grey('                 keeps what is there and adds the library\'s skills beside it as copies; preview with --dry-run');
+    }
   }
+  if (report.notIncluded) {
+    const n = report.notIncluded;
+    log.warn(`${plural(n.skills, 'skill')} from ${plural(n.sources, 'injected repo')} ${n.skills === 1 ? 'is' : 'are'} not included in the folders linked to the vault only`);
+  }
+  if (report.worktrees) printWorktrees(report.worktrees, log);
+  if (fixes) log.grey('Wiring the whole library does not change how many descriptions an agent shows (see the listing line above). For a shorter list use a set: agentforge set create <name> --include ..., then link --set <name>.');
   return report.ok ? 0 : 1;
+}
+
+const WORKTREE_ROWS_SHOWN = 12;
+
+/** The repository's worktrees: how many folders each agent will find, and how each worktree is wired. */
+function printWorktrees(w, log) {
+  const withSkills = w.rows.filter((r) => Object.keys(r.targets).length > 0).length;
+  log.raw('');
+  log.info(`This repository has ${plural(w.total, 'worktree')}; ${withSkills} of them have a skills folder`);
+  for (const [id, n] of Object.entries(w.folders)) {
+    log.info(`  ${(id + ':').padEnd(13)}${plural(n, 'folder')}${n > 1 ? `   an agent that reads every one can have a skill listed up to ${n} times` : ''}`);
+  }
+  const shown = w.rows.filter((r) => r.gone || Object.keys(r.targets).length > 0).slice(0, WORKTREE_ROWS_SHOWN);
+  for (const r of shown) {
+    const wired = r.gone ? 'folder is gone' : Object.entries(r.targets).map(([id, t]) => `${id}:${t.mark} ${t.kind}`).join('  ');
+    log.grey(`  ${r.current ? '→' : ' '} ${r.path}  ${wired}`);
+  }
+  const rest = w.rows.filter((r) => r.gone || Object.keys(r.targets).length > 0).length - shown.length;
+  if (rest > 0) log.grey(`  … and ${rest} more (use --json for all)`);
+}
+
+/** Runs `fn`; a thrown error is the same as having no answer. */
+function attempt(fn) {
+  try { return fn(); } catch { return null; }
+}
+
+/** An argument as it is typed in a terminal: quoted only when it has to be. */
+const shellArg = (a) => (/\s|"/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// ─── explain ─────────────────────────────────────────────────────────────────
+
+const STEP_MARK = { [STATUS.OK]: '✓', [STATUS.DEGRADED]: '!', [STATUS.LOST]: '✗', [STATUS.SKIPPED]: '·' };
+
+/** Exit 0 when the skill reaches the agent (a caveat is still 0), 1 when a step loses it. Writes nothing. */
+function cmdExplain(positional, { paths, env, cwd, opts, log, elog, stdout }) {
+  const projectRoot = path.resolve(cwd, opts.path || '.');
+  if (!isDirectory(projectRoot)) throw usage(`--path ${projectRoot} is not an existing folder. Give a folder that exists (use . for the current one).`);
+  const result = explainSkill({ paths, env, projectRoot, target: opts.target, skill: positional[0] });
+  if (opts.json) { stdout.write(JSON.stringify(result, null, 2) + '\n'); return result.reaches ? 0 : 1; }
+
+  log.step('agentforge explain');
+  log.info(`Skill   : ${result.skill}`);
+  log.info(`Project : ${result.projectRoot}  (${result.target})`);
+  log.raw('');
+  for (const s of result.steps) {
+    const line = `${s.id.padEnd(9)} ${s.summary}`;
+    if (s.status === STATUS.OK) log.ok(line);
+    else if (s.status === STATUS.LOST) elog.err(line);
+    else if (s.status === STATUS.DEGRADED) log.warn(line);
+    else log.grey(`${STEP_MARK[s.status]} ${line}`);
+    if (s.fix) log.grey(`          ↳ fix: agentforge ${s.fix.map(shellArg).join(' ')}`);
+  }
+  log.raw('');
+  if (result.reaches) log.ok(result.verdict); else elog.err(result.verdict);
+  return result.reaches ? 0 : 1;
+}
+
+// ─── tidy ────────────────────────────────────────────────────────────────────
+
+const TIDY_NAMES_SHOWN = 6;
+const nameList = (names) => (names.length > TIDY_NAMES_SHOWN ? `${names.slice(0, TIDY_NAMES_SHOWN).join(', ')} and ${names.length - TIDY_NAMES_SHOWN} more` : names.join(', '));
+
+/** Plan, or with --apply carry out, or with --undo reverse, a tidy of a repository's worktrees. */
+function cmdTidy({ paths, env, cwd, opts, log, elog, stdout, git }) {
+  if (opts.undo !== undefined) {
+    if (opts.apply) throw usage('--undo and --apply cannot be combined');
+    const undone = undoTidy({ paths, id: opts.undo });
+    if (opts.json) { stdout.write(JSON.stringify(undone, null, 2) + '\n'); return 0; }
+    log.ok(`tidy ${undone.id} undone: ${undone.restored} ${undone.restored === 1 ? 'thing' : 'things'} put back`);
+    return 0;
+  }
+  const projectRoot = path.resolve(cwd, opts.path || '.');
+  if (!isDirectory(projectRoot)) throw usage(`--path ${projectRoot} is not an existing folder. Give a folder that exists (use . for the current one).`);
+  const plan = planTidy({ paths, env, projectRoot, git, targetSelector: opts.target, includeEdited: Boolean(opts.includeEdited) });
+  if (opts.apply) { const done = applyTidy({ paths, plan }); plan.applied = true; plan.id = done.id; }
+  if (opts.json) { stdout.write(JSON.stringify(plan, null, 2) + '\n'); return 0; }
+
+  const would = plan.applied ? '' : 'would ';
+  log.step('agentforge tidy');
+  log.info(`Repository : ${plan.repository}  (${plural(plan.rows.length, 'worktree')})`);
+  for (const [id, u] of Object.entries(plan.userLevel)) {
+    if (u.ok) log.info(`  ${id}: the user-level folder is a ${u.kind} (${plural(u.skills, 'skill')}); the per-worktree folders are redundant`);
+    else log.grey(`  ${id}: skipped, ${u.reason}`);
+  }
+  if (!plan.applied) log.warn('Mode       : PLAN — nothing is changed without --apply');
+  log.raw('');
+  for (const row of plan.rows) {
+    if (row.gone) { log.grey(`  ${row.path}  folder is gone`); continue; }
+    if (row.note) { log.grey(`  ${row.path}  left alone: ${row.note}`); continue; }
+    if (!row.items.length) continue;
+    log.info(`${row.current ? '→' : ' '} ${row.path}`);
+    for (const i of row.items) {
+      if (i.op === OP.REMOVE_LINK) log.ok(`    ${i.target}: ${would}remove the link at ${i.folder}`);
+      else if (i.op === OP.MOVE) log.ok(`    ${i.target}: ${would}move ${plural(i.names.length, 'entry', 'entries')} aside (${i.why}): ${nameList(i.names)}`);
+      else log.grey(`    ${i.target}: leave ${nameList(i.names)} (${i.reason})`);
+    }
+  }
+  log.raw('');
+  const t = plan.totals;
+  log.info(`${plan.applied ? 'Done' : 'Would'}: remove ${plural(t.removeLinks, 'link')}, move ${plural(t.moved, 'entry', 'entries')} aside; ${t.left} left alone.`);
+  if (plan.applied) log.ok(`Undo with: agentforge tidy --path ${shellArg(projectRoot)} --undo ${plan.id}`);
+  else log.grey('Add --apply to do it. --undo ID restores everything it moved or unlinked.');
+  return 0;
 }
 
 // ─── verify ──────────────────────────────────────────────────────────────────
@@ -334,9 +492,22 @@ function cmdSync(title, { paths, env, opts, log, elog, git }) {
   if (dryRun) log.dry(`would link ${res.view.entries.length} skills (${summary})`);
   else log.ok(`merged view built: ${res.linked} skills linked (${summary})`);
   printKept(res.kept, dryRun, log);
+  printAdapted(res.adapted, dryRun, log);
   printSinceLastBuild(res.lock, log);
   printSets(res.sets, dryRun, log);
   return exit;
+}
+
+/** Skills in the Nodus layout: how many were adapted for the agents, and each one left out with what it needs. */
+function printAdapted(adapted, dryRun, log) {
+  if (adapted.leftover) log.warn(`could not remove the previous adapted copies at ${adapted.leftover}; delete that folder before the next build`);
+  if (adapted.built.length) {
+    const n = plural(adapted.built.length, 'Nodus-format skill');
+    if (dryRun) log.dry(`would adapt ${n}: frontmatter built from skill.json, the source left alone`);
+    else log.ok(`adapted ${n}: frontmatter built from skill.json, the source left alone`);
+  }
+  for (const s of adapted.notAdapted) log.warn(`${s.name}: not in the library (needs ${s.needs.join(', ')} from the Nodus app, so no agent could run it)`);
+  for (const d of adapted.droppedLinks || []) log.warn(`${d.name}: link ${d.path} points outside the skill and was not copied`);
 }
 
 const KEPT_REASONS = { taken: 'name taken by another skill', 'is-main': 'its original is the main copy' };
@@ -420,6 +591,35 @@ function cmdSet(positional, { paths, env, opts, log, elog, stdout }) {
       log.grey(`point an agent at it with: agentforge link --set ${name} --target <agent>`);
       return 0;
     }
+    case 'suggest': {
+      let budgetChars;
+      if (opts.budget !== undefined) {
+        if (!/^\d+$/.test(String(opts.budget)) || Number(opts.budget) < 1) throw usage('--budget is a number of description characters, for example --budget 8000');
+        budgetChars = Number(opts.budget);
+      }
+      const setName = opts.name || 'starter';
+      validateSetName(setName);
+      const preferred = String(opts.prefer || '').split(',').map((s) => s.trim().replace(/^category:/i, '')).filter(Boolean);
+      const result = suggestSet({ paths, env, preferred, budgetChars, name: setName });
+      if (opts.json) { stdout.write(JSON.stringify(result, null, 2) + '\n'); return 0; }
+      log.step('agentforge set suggest');
+      log.info(`Listing budget: about ${result.budgetChars.toLocaleString('en-US')} description characters`);
+      log.raw('');
+      for (const g of [...result.groups].sort((a, b) => b.chars - a.chars || (a.name < b.name ? -1 : 1))) {
+        log.info(`  ${g.name.padEnd(32)} ${String(g.skills).padStart(4)} ${g.skills === 1 ? 'skill ' : 'skills'}  ${g.chars.toLocaleString('en-US').padStart(7)} characters${g.chars > result.budgetChars ? '   (too big on its own)' : ''}`);
+      }
+      log.raw('');
+      for (const u of result.unknown) log.warn(`no category called "${u}"`);
+      const p = result.proposal;
+      if (!p) { log.grey('Name the categories you want, most important first, and it fills the budget in that order: agentforge set suggest --prefer category1,category2'); return 0; }
+      for (const c of p.skippedCategories) log.warn(`${c}: its shortest skill does not fit what is left, so none of it is included`);
+      if (p.cut.length) log.warn(`left out so the rest fits: ${p.cut.join(', ')}`);
+      if (!p.command) { log.warn('nothing fits, so there is no set to create'); return 0; }
+      log.ok(`proposal: ${skills(p.skills)}, ${p.chars.toLocaleString('en-US')} of ${result.budgetChars.toLocaleString('en-US')} characters; every description fits`);
+      log.info(`agentforge ${p.command.map(shellArg).join(' ')}`);
+      log.grey(`then give agents that set: agentforge link --user --target codex --set ${setName}`);
+      return 0;
+    }
     case 'build': {
       const { view } = library();
       const rows = sets.buildSets({ paths, entries: view.entries, only: name, dryRun: Boolean(opts.dryRun) });
@@ -438,7 +638,7 @@ function cmdSet(positional, { paths, env, opts, log, elog, stdout }) {
       return 0;
     }
     default:
-      elog.err('usage: agentforge set <create|list|show|build|remove> ...');
+      elog.err('usage: agentforge set <create|suggest|list|show|build|remove> ...');
       return 2;
   }
 }

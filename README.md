@@ -115,6 +115,36 @@ agentforge doctor -Path .          # add --json for a machine-readable report
 
 Exit code 1 when the vault is unusable or any link is broken.
 
+Each agent's row says what its skills folder really is, with one mark: `✓` a link to the library or a set, `~` a copy that is up to date, `!` something to look at, `✗` broken, `·` not used. The folder kinds are library link, set link, vault-only link, copy (fresh or out of date), unrelated folder, partly matching folder and broken link. Every `!` row prints the exact `link` command that fixes it: a plain folder is merged into and never replaced, and `--force` only repoints a link. When sources are registered, a link to the vault alone is a `!`, and `doctor` says how many skills from injected repositories it does not reach. A merge into a plain folder records what it copied, so the folder is then a copy that `link --link copy` can refresh. Wiring the library does not change how many descriptions an agent shows; use a set for that.
+
+In a git repository with other worktrees, `doctor` also lists them: how many skills folders each agent will find, and how each worktree is wired. An agent shows a skill once for every skills folder it finds, so a repository with seven wired worktrees can show one skill seven times. A worktree git lists whose folder is gone is reported as gone and is not inspected. It reads only. `--json` has the full list under `worktrees`.
+
+### `explain` — why is this skill missing?
+
+```powershell
+agentforge explain brainstorming --target codex --path .     # add --json for scripts
+```
+
+It walks the path a skill takes and stops at the first step that loses it: `source` (some source holds a folder with that name), `merge` (the library kept it; a same-name clash is a caveat, not a loss), `set` (an agent reading a set has it in the set), `delivery` (the agent's folder really holds it), `rules` (its `SKILL.md` meets the tool's rules: Codex, Gemini and Cursor need frontmatter), `shadow` (no personal skill of the same name takes precedence) and `listing` (its description is likely to fit the listing). A lost step prints the command that fixes it where one exists. Exit 0 when the skill reaches the agent, even with a caveat; 1 when a step loses it; 2 for a missing skill name, a missing folder, or `--target all`. It reads only, asks no model, and gives the same answer every time.
+
+### `tidy` — one skills folder instead of one per worktree
+
+An agent shows a skill once for every skills folder it finds. In a repository with many worktrees, each wired separately, one skill appears many times. The fix is one folder that every project reads, holding a set, and no per-worktree wiring:
+
+```powershell
+agentforge set suggest                                          # what each category costs against the listing budget
+agentforge set suggest --prefer development,engineering         # fills the budget in that order, prints the command
+agentforge set create core --include category:development      # a shortlist that fits the listing
+agentforge link --user --target codex --set core               # ~/.codex/skills; keeps what is already there
+agentforge tidy --path . --target codex                         # shows the plan, changes nothing
+agentforge tidy --path . --target codex --apply                 # does it
+agentforge tidy --undo last                                     # puts everything back
+```
+
+`link --user` wires your home folder for one agent (it needs `--target`, not `--path`), merges into a folder that already holds your own skills, and writes no `.gitignore` or instruction file there. `tidy` refuses until that user-level folder is something agentforge manages, because removing the per-project folders would otherwise leave the agent with no skills.
+
+It never deletes. A link is removed (never its target). Everything else that leaves a project is moved to `~/.agentforge/tidied/<id>/` with a manifest written first, and `--undo` restores it exactly. Only what is provably agentforge's goes: links to the library, a set or the vault; entries an ownership marker records; and, in a folder with no marker, entries that match the library byte for byte. An entry you edited stays unless you add `--include-edited` (it is still restorable), and your own skills and other files always stay. Each thing left is listed with the reason.
+
 ### `repo` — external skill sources
 
 ```powershell
@@ -133,6 +163,16 @@ Skill discovery prefers `.claude-plugin/plugin.json`, falling back to a `SKILL.m
 The merged view is rebuilt by staging a complete directory of links before replacing the live path. If promotion fails, Agentforge restores the previous view. If restoring also fails, the error names the preserved backup and staging paths for recovery. This is not a crash-atomic transaction. If the view contains anything that is not a link, the rebuild refuses.
 
 The library and sets link directly to source folders. Fetching an existing Git source can immediately change content seen by linked projects, before a rebuild; rebuilding updates membership and collision choices.
+
+#### Skills written for the Nodus app
+
+Some sources (for example `nodus-research-skill-marketplace`) keep plain instructions in `SKILL.md` and the name, description and category in a sibling `skill.json`. Claude Code falls back to the folder name for such a skill, but Codex, Gemini and Cursor need frontmatter and skip it. `repo sync` handles them by what each one declares:
+
+- **A pure prompt** (no capabilities, no tools) is adapted: the library gets a copy under `~/.agentforge/adapted/<name>` whose frontmatter is built from `skill.json` (the folder name as `name`, its description). The source is never edited, and a dry run only reports it.
+- **A skill that needs Nodus capabilities or tools** is left out of the library, with what it needs named in the output, because no agent could run it.
+- A `SKILL.md` with no frontmatter and no `skill.json` is not touched, and `doctor` still reports it.
+
+`explain` knows both cases: an adapted skill whose copy is not built yet says to rebuild, and one left out is lost at the `merge` step with the reason.
 
 ## Configuration
 

@@ -11,14 +11,14 @@ const { usage } = require('../domain/errors');
 const VALUE_OPTIONS = {
   path: 'path', target: 'target', name: 'name', stack: 'stack', owner: 'owner',
   buildcmd: 'build', build: 'build', testcmd: 'test', test: 'test', runcmd: 'run', run: 'run',
-  vaultroot: 'vault', vault: 'vault', linktype: 'link', link: 'link', branch: 'branch', tool: 'tool', set: 'set',
+  vaultroot: 'vault', vault: 'vault', linktype: 'link', link: 'link', branch: 'branch', tool: 'tool', set: 'set', undo: 'undo', prefer: 'prefer', budget: 'budget',
 };
 /** Options that may be given more than once; every value is kept, in order. */
 const MULTI_OPTIONS = { include: 'include', exclude: 'exclude' };
 const FLAG_OPTIONS = {
   dryrun: 'dryRun', 'dry-run': 'dryRun', force: 'force', preserve: 'preserve',
   nopreserve: 'noPreserve', 'no-preserve': 'noPreserve', json: 'json',
-  nofetch: 'noFetch', 'no-fetch': 'noFetch', trustworkspace: 'trustWorkspace', 'trust-workspace': 'trustWorkspace', help: 'help', h: 'help', verbose: 'verbose',
+  nofetch: 'noFetch', 'no-fetch': 'noFetch', trustworkspace: 'trustWorkspace', 'trust-workspace': 'trustWorkspace', help: 'help', h: 'help', verbose: 'verbose', user: 'user', apply: 'apply', includeedited: 'includeEdited', 'include-edited': 'includeEdited',
 };
 
 function parseArgs(argv) {

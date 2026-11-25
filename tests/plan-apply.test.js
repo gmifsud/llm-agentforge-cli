@@ -7,6 +7,7 @@ const path = require('node:path');
 const { TARGETS } = require('../src/domain/targets');
 const { newPlan, planSkillsLink, planGitignore, planDoc } = require('../src/deployment/plan');
 const { applyPlan } = require('../src/deployment/apply');
+const { copyState, readMarker } = require('../src/deployment/copy-state');
 const { inspectDestination, removeLinkOnly } = require('../src/infra/fs-inspect');
 const { tempRoot, makeVault, mkLink, snapshot, IS_WIN } = require('./helpers');
 
@@ -91,6 +92,51 @@ test('ordinary directory: preserve merges only missing entries; force+no-preserv
   assert.deepEqual(replace.actions.map((a) => a.kind), ['remove-directory', 'create-link']);
   applyPlan(replace);
   assert.equal(inspectDestination(skills).kind, 'link');
+});
+
+test('merging into an ordinary directory records exactly the entries it copied, and each later merge adds to that record', (t) => {
+  const root = tempRoot(t);
+  const vault = makeVault(root, 'vault', ['a', 'b']);
+  const project = path.join(root, 'proj');
+  const skills = path.join(project, '.claude', 'skills');
+  const marker = path.join(project, '.claude', '.agentforge-skills.json');
+  fs.mkdirSync(path.join(skills, 'a'), { recursive: true });
+  fs.writeFileSync(path.join(skills, 'a', 'SKILL.md'), 'LOCAL');
+  const names = () => JSON.parse(fs.readFileSync(marker, 'utf8')).names;
+  const state = () => copyState(path.join(project, '.claude'), vault).state;
+
+  const first = planLink(project, vault, { preserve: true });
+  assert.ok(first.actions[0].marker, 'the merge carries a record');
+  applyPlan(first);
+  assert.deepEqual(names(), ['b'], 'only what was copied: "a" belongs to the owner');
+  assert.equal(state(), 'fresh');
+
+  // The library gains a skill. The next merge copies it and adds it to the record, so it is never left unowned.
+  fs.mkdirSync(path.join(vault, 'c')); fs.writeFileSync(path.join(vault, 'c', 'SKILL.md'), 'C');
+  applyPlan(planLink(project, vault, { preserve: true }));
+  assert.deepEqual(names().sort(), ['b', 'c']);
+  assert.equal(state(), 'fresh');
+
+  // A library change makes the copy stale; refreshing replaces only what is recorded and leaves the owner's skill alone.
+  fs.writeFileSync(path.join(vault, 'b', 'SKILL.md'), 'B changed');
+  assert.equal(state(), 'stale', 'the library moved on, so the copy says so');
+  const refresh = planLink(project, vault, { copy: true });
+  assert.deepEqual(refresh.actions.map((a) => a.kind), ['refresh-copy']);
+  applyPlan(refresh);
+  assert.deepEqual(names().sort(), ['b', 'c']);
+  assert.equal(fs.readFileSync(path.join(skills, 'b', 'SKILL.md'), 'utf8'), 'B changed', 'refreshed from the library');
+  assert.equal(fs.readFileSync(path.join(skills, 'a', 'SKILL.md'), 'utf8'), 'LOCAL', 'the owner\'s skill is untouched');
+  assert.equal(state(), 'fresh');
+});
+
+test('a marker with an empty, hostile or non-text name is not a record, so a refresh can never remove the whole folder', (t) => {
+  const root = tempRoot(t);
+  const dot = path.join(root, '.agents');
+  fs.mkdirSync(dot, { recursive: true });
+  const write = (names) => fs.writeFileSync(path.join(dot, '.agentforge-skills.json'), JSON.stringify({ mode: 'copy', source: 'x', fingerprint: 'f', names }));
+  for (const names of [[''], ['..'], ['.'], ['a/b'], ['a\\b'], [1], [null], ['fine', '']]) { write(names); assert.equal(readMarker(dot), null, JSON.stringify(names)); }
+  write(['fine', 'also-fine']);
+  assert.deepEqual(readMarker(dot).names, ['fine', 'also-fine']);
 });
 
 test('link type none is non-mutating even with --force --no-preserve', (t) => {
