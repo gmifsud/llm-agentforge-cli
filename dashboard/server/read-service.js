@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { createHash, randomUUID } = require('node:crypto');
-const { createPaths, loadConfig, loadRegistry, resolvePrimarySource, resolveDeployRoot } = require('../../src/infra/paths');
+const { createPaths, loadConfig, loadRegistry, resolvePrimarySource, resolveDeployRoot, registeredSources } = require('../../src/infra/paths');
 const { sourceRootFor } = require('../../src/application/sources');
 const { discoverSkills } = require('../../src/discovery/discover-skills');
 const { computeView } = require('../../src/deployment/build-view');
@@ -23,6 +23,8 @@ const { diffLines } = require('../../src/discovery/text-diff');
 const { copyState, readMarker } = require('../../src/deployment/copy-state');
 const { listSetAside } = require('../../src/application/set-aside');
 const { classifyFolder } = require('../../src/application/adopt');
+const { describeWirings, listSkillNames } = require('../../src/application/wiring');
+const { WIRING } = require('../../src/domain/wiring');
 
 const COMPARE_LIMITS = Object.freeze({ maxFiles: 500, maxBytes: 5 * 1024 * 1024 });
 const RUNS_CODE = /\.(sh|bash|ps1|psm1|bat|cmd|py|js|mjs|cjs|ts|rb|pl|exe)$/i;
@@ -266,7 +268,7 @@ class ReadService {
       }
       if (skills.length > LIMITS.candidates) throw new ReadError(ERROR.LIMIT, `Catalogue exceeds ${LIMITS.candidates} candidates.`);
     }
-    let winnerIds = [], collisions = [], keptIssues = [], library = null, health = null, sourceOrder = [], sinceLastBuild = null;
+    let winnerIds = [], collisions = [], keptIssues = [], library = null, health = null, sourceOrder = [], sinceLastBuild = null, builtView = null;
     const preferences = this.config.preferences && typeof this.config.preferences === 'object' ? this.config.preferences : {};
     // A missing source cannot be treated as an intentionally empty contribution.
     const mergeAvailable = sources.every(s => s.state === 'available');
@@ -276,6 +278,7 @@ class ReadService {
         kept: this.config.kept || [], keptDir: this.paths.keptDir,
         discover: (root, opts) => observations.get((opts?.manifest === false ? sources[0] : sources.find(s => s.kind !== 'primary' && s.root === root)).id),
       });
+      builtView = view;
       const byName = k => (k === 'vault' ? sources[0] : sources.find(s => s.kind !== 'primary' && s.name === k));
       // A kept copy is a skill of its own: its folder once built, the original's folder until then.
       for (const row of view.kept) {
@@ -393,13 +396,21 @@ class ReadService {
     }
     // The library is the same for every project, so it is scanned once per read. The map lives only for this read.
     const libraryScan = new Map();
+    const registered = sources.some(s => s.kind !== 'primary');
     const projects = this.projects.map(p => {
-      try { return this.project(p.id, context, libraryScan); }
+      try { return this.project(p.id, context, libraryScan, registered); }
       catch (e) { return { project: p, readAt: new Date().toISOString(), deployment: context.deployment, targets: [], state: 'unreadable', warnings: [e instanceof ReadError ? e.message : 'Project could not be inspected.'] }; }
     });
+    // What a link to the vault leaves out: library skills the vault lacks. Counted from the view already built; the names stay off the catalogue.
+    let vaultGap = null;
+    if (builtView && projects.some(p => p.targets.some(t => t.wiring.kind === WIRING.VAULT_LINK))) {
+      const vaultNames = new Set(listSkillNames(context.primaryRoot).map(nameKey));
+      const missing = builtView.entries.filter(e => !vaultNames.has(nameKey(e.name)));
+      if (missing.length > 0) vaultGap = { skills: missing.length, sources: new Set(missing.map(e => e.source)).size };
+    }
     const catalog = { generation: randomUUID(), startedAt, completedAt: new Date().toISOString(),
       status: sources.some(s => s.state !== 'available') || rejected.length ? 'partial' : 'complete',
-      sources, skills, winnerIds, collisions, keptIssues, rejected, warnings, mergeAvailable, library, projects, health, sourceOrder, sinceLastBuild, sets: storedSets, setAside,
+      sources, skills, winnerIds, collisions, keptIssues, rejected, warnings, mergeAvailable, library, projects, health, sourceOrder, sinceLastBuild, sets: storedSets, setAside, vaultGap,
       sourceOrderExplicit: Array.isArray(this.config.sourcePriority) && this.config.sourcePriority.length > 0 };
     this.documents = documents; this.catalog = catalog; this.stale = false;
     return catalog;
@@ -468,7 +479,8 @@ class ReadService {
     }
   }
 
-  project(id, context, libraryScan) {
+  /** `registered`: whether any source is registered. refresh() passes what it already knows; a lone call asks the registry. */
+  project(id, context, libraryScan, registered) {
     const { deployment, primaryRoot } = context || this.context();
     const project = this.projects.find(p => p.id === id);
     if (!project) throw new ReadError(ERROR.NOT_FOUND, 'Project not configured for this session.', 404);
@@ -491,6 +503,8 @@ class ReadService {
     const libraryState = availability(deployment.root);
     if (libraryState !== 'available') result.warnings.push('Effective skill library is missing or unreadable.');
     const report = inspectProject({ projectRoot: project.path, vaultRoot: deployment.root, checkRead: localPath, scan: libraryScan });
+    if (registered === undefined) { try { registered = registeredSources(this.paths) > 0; } catch { registered = false; } }
+    const wirings = describeWirings({ report, paths: this.paths, primaryRoot, libraryRoot: deployment.root, registered });
     result.targets = report.targets.map(t => {
       let docExists = false;
       try { docExists = fs.statSync(path.join(project.path, t.doc)).isFile(); } catch { /* absence is reported */ }
@@ -520,7 +534,8 @@ class ReadService {
       // What the tool itself last reported, and whether the folder has changed since.
       const stored = verificationFor(verifications, project.path, t.id);
       const verification = stored ? { level: stored.level, tool: stored.tool, detail: stored.detail, at: stored.at, stale: stored.basis !== skillsBasis(path.join(project.path, t.dir)) } : null;
-      return { id: t.id, dir: t.dir, doc: t.doc, docExists, optIn: Boolean(t.optIn), copy, adoptable, verification,
+      const { kind, mark, summary, fix } = wirings[t.id];
+      return { id: t.id, dir: t.dir, doc: t.doc, docExists, optIn: Boolean(t.optIn), copy, adoptable, verification, wiring: { kind, mark, summary, fix },
         kind: t.link.kind, health: readable ? t.linkHealth : 'unreadable', resolvedTarget: t.link.resolvedTarget || null, feeds, set: setName,
         entries: t.link.kind === 'directory' ? t.link.entries.length : null,
         match: t.link.kind === 'link' && !t.link.broken && readable && libraryState === 'available'

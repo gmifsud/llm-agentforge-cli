@@ -60,7 +60,10 @@ export type Feeds = 'library' | 'set' | 'vault' | 'elsewhere' | 'broken' | 'copy
 /** What the tool itself last reported. stale = the skills folder has changed since it was asked. */
 export interface Verification { level: 'verified' | 'partial' | 'not-listed' | 'unreliable' | 'not-wired' | 'unavailable'; tool: string; detail: string; at: string; stale: boolean }
 export interface CopyInfo { state: 'fresh' | 'stale'; copiedAt: string | null }
+/** What doctor says of a skills folder: kind and mark are src/domain/wiring.js's WIRING and MARK. fix is the argv of the `link` command that mends it (never run by the page), or null. */
+export interface Wiring { kind: string; mark: string; summary: string; fix: string[] | null }
 export interface TargetReport {
+  /** Doctor's reading of this folder. */ wiring: Wiring;
   id: string; dir: string; doc: string; docExists: boolean; optIn: boolean; copy: CopyInfo | null; /** null unless the folder is unmanaged and the library is built. */ adoptable: Adoptable | null; verification: Verification | null; kind: string; health: string;
   resolvedTarget: string | null; feeds: Feeds; /** The set this agent reads, when feeds is set. */ set: string | null; entries: number | null; match: 'matches' | 'differs' | 'unknown';
 }
@@ -85,6 +88,8 @@ export interface Catalog {
   sets: SetInfo[];
   /** What is set aside from the personal folders now. */
   setAside: SetAsideItem[];
+  /** Library skills a link to the vault does not reach, and how many sources they come from. null when no project links to the vault, nothing is missing, or the library could not be merged. The names are not carried. */
+  vaultGap: { skills: number; sources: number } | null;
 }
 export interface CompareSide { id: string; sourceId: string; name: string; relativePath: string; digest: string | null; changedAt: string | null; fileCount: number | null; scriptCount: number | null }
 export interface DiffHunk { type: 'same' | 'add' | 'del' | 'skip'; text?: string; count?: number; a?: number; b?: number }
