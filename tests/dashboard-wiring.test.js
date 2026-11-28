@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { ReadService } = require('../dashboard/server/read-service');
-const { WIRING, MARK } = require('../src/domain/wiring');
+const { WIRING } = require('../src/domain/wiring');
 const { fixture } = require('./dashboard-fixtures');
 
 test('each project target carries its doctor wiring, and the gap is a count only', t => {
@@ -13,7 +13,7 @@ test('each project target carries its doctor wiring, and the gap is a count only
   const targets = catalog.projects[0].targets;
   const claude = targets.find(x => x.id === 'claude'), codex = targets.find(x => x.id === 'codex');
   assert.equal(claude.wiring.kind, WIRING.VAULT_LINK);
-  assert.equal(claude.wiring.mark, MARK.NOTICE);
+  assert.equal(claude.wiring.mark, '!');
   assert.equal(typeof claude.wiring.summary, 'string');
   assert.deepEqual(claude.wiring.fix, ['link', '--path', f.project, '--target', 'claude', '--force']);
   assert.equal(codex.wiring.kind, WIRING.OTHER_LINK);
