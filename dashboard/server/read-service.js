@@ -25,6 +25,8 @@ const { listSetAside } = require('../../src/application/set-aside');
 const { classifyFolder } = require('../../src/application/adopt');
 const { describeWirings, listSkillNames } = require('../../src/application/wiring');
 const { WIRING } = require('../../src/domain/wiring');
+const { inspectRepo } = require('../../src/application/worktrees');
+const { createGit } = require('../../src/infra/git');
 
 const COMPARE_LIMITS = Object.freeze({ maxFiles: 500, maxBytes: 5 * 1024 * 1024 });
 const RUNS_CODE = /\.(sh|bash|ps1|psm1|bat|cmd|py|js|mjs|cjs|ts|rb|pl|exe)$/i;
@@ -151,7 +153,8 @@ function revision(root) {
 }
 
 class ReadService {
-  constructor({ homedir = os.homedir(), projects = [process.cwd()], vault, env = process.env } = {}) {
+  constructor({ homedir = os.homedir(), projects = [process.cwd()], vault, env = process.env, git = createGit() } = {}) {
+    this.git = git;   // only worktrees() uses it; refresh() never does
     this.paths = createPaths({ homedir, scriptDir: path.resolve(__dirname, '../..') });
     this.env = { AGENTFORGE_VAULT_ROOT: env.AGENTFORGE_VAULT_ROOT };
     this.vault = vault;
@@ -542,6 +545,26 @@ class ReadService {
           ? (samePath(t.link.resolvedTarget, deployment.root) ? 'matches' : 'differs') : 'unknown' };
     });
     return result;
+  }
+
+  /**
+   * How every worktree of this project's repository wires its agents' skills. Asked for when a project is opened, never by refresh():
+   * it runs git and reads each worktree. Null when the project is not in a repository, has no other worktree, or cannot be read here.
+   * @returns {import('../contracts').WorktreeReport | null}
+   */
+  worktrees(id) {
+    this.context();   // validates the configuration and re-reads the project list, as project() does
+    const project = this.projects.find(p => p.id === id);
+    if (!project) throw new ReadError(ERROR.NOT_FOUND, 'Project not configured for this session.', 404);
+    if (!project.local) return null;
+    let state;
+    try { state = availability(project.path); } catch { state = 'unreadable'; }
+    if (state !== 'available') return null;
+    try { return inspectRepo({ paths: this.paths, env: this.env, projectRoot: project.path, git: this.git, cliVault: this.vault }); }
+    catch (e) {
+      if (e instanceof ReadError) throw e;
+      throw new ReadError(ERROR.UNAVAILABLE, 'Worktrees could not be inspected.');
+    }
   }
 }
 module.exports = { ReadService, localPath, contained, availability };

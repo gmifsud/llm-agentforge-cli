@@ -71,6 +71,12 @@ export interface ProjectReport {
   project: ProjectRef; readAt: string; deployment: Resolution; targets: TargetReport[];
   state: 'available' | 'missing' | 'unreadable'; warnings: string[];
 }
+/** How each worktree of a project's repository wires its agents' skills; read when a project is opened, not with the catalogue. targets holds only agents whose folder exists. gone = git lists it but its folder is missing. */
+export interface WorktreeReport {
+  total: number;
+  rows: { path: string; branch: string | null; main: boolean; current: boolean; gone: boolean; targets: Record<string, { kind: string; mark: string }> }[];
+  /** How many worktrees have a folder for each agent. */ folders: Record<string, number>;
+}
 /** added: new in the library. removed: gone. changed: the content differs. moved: the same content, from another source. */
 export interface LockChanges { builtAt: string; first: boolean; added: string[]; removed: string[]; changed: string[]; moved: string[] }
 export interface Catalog {
