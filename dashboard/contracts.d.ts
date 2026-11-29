@@ -16,6 +16,8 @@ export interface Skill {
   category?: string; descriptionChars?: number;
   /** Set on a kept copy: the skill it was kept from, its rule's description, and whether its own folder has been built yet. */
   kept?: { fromSkill: string; fromSourceId: string; stale: boolean; built: boolean; description: string };
+  /** Set on a Nodus-format prompt skill the library holds as an adapted copy. built: that copy exists yet (a library build makes it). */
+  adapted?: { built: boolean };
 }
 /** One rule of a set: select skills by name, name pattern, source or category; an exclude removes what it selects. */
 export interface SetRule { type: 'skill' | 'name' | 'source' | 'category'; value: string; exclude?: boolean }
@@ -96,6 +98,8 @@ export interface Catalog {
   setAside: SetAsideItem[];
   /** Library skills a link to the vault does not reach, and how many sources they come from. null when no project links to the vault, nothing is missing, or the library could not be merged. The names are not carried. */
   vaultGap: { skills: number; sources: number } | null;
+  /** Nodus-format skills left out of the library because they need the Nodus app, with what each needs. They stay in skills (found in a source) and are not in winnerIds. Empty when the library could not be merged. */
+  notAdapted: { name: string; sourceId: string; needs: string[] }[];
 }
 export interface CompareSide { id: string; sourceId: string; name: string; relativePath: string; digest: string | null; changedAt: string | null; fileCount: number | null; scriptCount: number | null }
 export interface DiffHunk { type: 'same' | 'add' | 'del' | 'skip'; text?: string; count?: number; a?: number; b?: number }

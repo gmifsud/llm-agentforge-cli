@@ -8,6 +8,7 @@ const { createPaths, loadConfig, loadRegistry, resolvePrimarySource, resolveDepl
 const { sourceRootFor } = require('../../src/application/sources');
 const { discoverSkills } = require('../../src/discovery/discover-skills');
 const { computeView } = require('../../src/deployment/build-view');
+const { planAdaptation } = require('../../src/application/adapt');
 const { distinctOthers } = require('../../src/domain/kept');
 const { inspectProject } = require('../../src/application/project');
 const { TARGETS } = require('../../src/domain/targets');
@@ -271,7 +272,7 @@ class ReadService {
       }
       if (skills.length > LIMITS.candidates) throw new ReadError(ERROR.LIMIT, `Catalogue exceeds ${LIMITS.candidates} candidates.`);
     }
-    let winnerIds = [], collisions = [], keptIssues = [], library = null, health = null, sourceOrder = [], sinceLastBuild = null, builtView = null;
+    let winnerIds = [], collisions = [], keptIssues = [], library = null, health = null, sourceOrder = [], sinceLastBuild = null, builtView = null, notAdapted = [];
     const preferences = this.config.preferences && typeof this.config.preferences === 'object' ? this.config.preferences : {};
     // A missing source cannot be treated as an intentionally empty contribution.
     const mergeAvailable = sources.every(s => s.state === 'available');
@@ -281,8 +282,13 @@ class ReadService {
         kept: this.config.kept || [], keptDir: this.paths.keptDir,
         discover: (root, opts) => observations.get((opts?.manifest === false ? sources[0] : sources.find(s => s.kind !== 'primary' && s.root === root)).id),
       });
+      // As repo sync does: a prompt-only Nodus skill is adapted, one that needs the Nodus app is left out of the library.
+      // Replaced on this same view, so what is counted from it below (the library diff, the vault gap) agrees with the command line.
+      const adaptation = planAdaptation(view.entries);
+      view.entries = adaptation.entries;
       builtView = view;
       const byName = k => (k === 'vault' ? sources[0] : sources.find(s => s.kind !== 'primary' && s.name === k));
+      notAdapted = adaptation.notAdapted.map(n => ({ name: n.name, sourceId: byName(n.source)?.id ?? null, needs: n.needs }));
       // A kept copy is a skill of its own: its folder once built, the original's folder until then.
       for (const row of view.kept) {
         const originalSource = byName(row.from.source);
@@ -298,11 +304,20 @@ class ReadService {
           ? { ...skill, root: this.paths.keptDir, directory: row.absolutePath, physicalRoot: localPath(this.paths.keptDir) }
           : { ...skill, root: originalDoc.root, directory: originalDoc.directory, physicalRoot: originalDoc.physicalRoot });
       }
+      const adaptedCopies = [];   // adapted skills whose own folder exists; their documents move there once the clashes are read
       winnerIds = view.entries.map(e => {
         if (e.kept) return idFor('kept', e.name);
         const winner = skills.find(s => !s.kept && s.name === e.name && documents.get(s.id).directory === e.absolutePath &&
           (s.sourceId === sources[0].id ? e.source === 'vault' : sources.find(x => x.id === s.sourceId).name === e.source));
         if (!winner) throw new ReadError(ERROR.CHANGED, 'Sources changed during the merge observation. Refresh again.', 409);
+        if (e.adapted) {
+          // Only looked at: nothing here writes the adapted folder, so a copy that has not been built is reported as such.
+          const directory = path.join(this.paths.adaptedDir, e.name);
+          let built = false;
+          try { built = fs.lstatSync(directory).isDirectory(); } catch { /* not built yet */ }
+          winner.adapted = { built };
+          if (built) adaptedCopies.push({ id: winner.id, directory });
+        }
         return winner.id;
       });
       // The primary vault is identified by its flag, never by the name "vault", which an old registry entry may also carry.
@@ -338,6 +353,10 @@ class ReadService {
           identicalIds: others.filter(x => x.c.identical).map(x => x.skill.id),
           ...resolution(clash),
         });
+      }
+      // The clashes above are matched by each copy's original folder; from here a built adapted copy is read from its own.
+      for (const { id, directory } of adaptedCopies) {
+        documents.set(id, { ...documents.get(id), root: this.paths.adaptedDir, directory, physicalRoot: localPath(this.paths.adaptedDir) });
       }
       keptIssues = [
         ...view.kept.filter(k => k.stale).map(k => ({ ...k, kind: 'stale' })),
@@ -413,7 +432,7 @@ class ReadService {
     }
     const catalog = { generation: randomUUID(), startedAt, completedAt: new Date().toISOString(),
       status: sources.some(s => s.state !== 'available') || rejected.length ? 'partial' : 'complete',
-      sources, skills, winnerIds, collisions, keptIssues, rejected, warnings, mergeAvailable, library, projects, health, sourceOrder, sinceLastBuild, sets: storedSets, setAside, vaultGap,
+      sources, skills, winnerIds, collisions, keptIssues, rejected, warnings, mergeAvailable, library, projects, health, sourceOrder, sinceLastBuild, sets: storedSets, setAside, vaultGap, notAdapted,
       sourceOrderExplicit: Array.isArray(this.config.sourcePriority) && this.config.sourcePriority.length > 0 };
     this.documents = documents; this.catalog = catalog; this.stale = false;
     return catalog;
