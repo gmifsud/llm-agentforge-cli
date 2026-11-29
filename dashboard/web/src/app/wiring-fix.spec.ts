@@ -1,5 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { fixIntent } from './wiring-fix';
+import { feedsFix, fixIntent } from './wiring-fix';
+import type { Feeds, TargetReport } from './store';
+
+const row = (feeds: Feeds, over: Partial<TargetReport> = {}) => ({ id: 'codex', feeds, copy: null, wiring: undefined, ...over }) as unknown as TargetReport;
+const READ = { kind: 'vault-link', mark: '✓', summary: 'served', fix: null };
+
+describe('feedsFix', () => {
+  it('keeps the old buttons when doctor has not read the folder', () => {
+    expect(feedsFix(row('vault'))).toBe('repoint');
+    expect(feedsFix(row('broken'))).toBe('repoint');
+    expect(feedsFix(row('needs-copy'))).toBe('copy');
+    expect(feedsFix(row('copy', { copy: { state: 'stale', copiedAt: null } }))).toBe('refresh');
+    expect(feedsFix(row('library'))).toBeNull();
+  });
+
+  it('offers none of them when doctor has read the folder and has no fix (a served vault link)', () => {
+    expect(feedsFix(row('vault', { wiring: READ }))).toBeNull();
+    expect(feedsFix(row('needs-copy', { wiring: READ }))).toBeNull();
+    expect(feedsFix(row('copy', { copy: { state: 'stale', copiedAt: null }, wiring: READ }))).toBeNull();
+  });
+});
 
 const BASE = ['link', '--path', '/p', '--target', 'codex'];
 

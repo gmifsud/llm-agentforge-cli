@@ -27,13 +27,13 @@
         @if (!plannedFor(t.id)) {
           @if (fixOf(t); as intent) {
             <button type="button" class="quiet tiny" (click)="applyFix(t)" [disabled]="s.applying()" [attr.aria-label]="fixAria(t, intent)">{{ fixLabel(t, intent) }}</button>
-          } @else if (needsRepoint(t)) {
+          } @else if (feedsFix(t) === 'repoint') {
             <button type="button" class="quiet tiny" (click)="s.repoint(report().project.id, t)" [disabled]="s.applying()"
                     [attr.aria-label]="'Repoint ' + agents[t.id] + ' in ' + report().project.name + ' to the library'">Repoint</button>
-          } @else if (needsCopy(t)) {
+          } @else if (feedsFix(t) === 'copy') {
             <button type="button" class="quiet tiny" (click)="s.copyFor(report().project.id, t)" [disabled]="s.applying()"
                     [attr.aria-label]="'Give ' + agents[t.id] + ' in ' + report().project.name + ' a copy of the library'">Copy instead</button>
-          } @else if (staleCopy(t)) {
+          } @else if (feedsFix(t) === 'refresh') {
             <button type="button" class="quiet tiny" (click)="s.copyFor(report().project.id, t)" [disabled]="s.applying()"
                     [attr.aria-label]="'Refresh the copy for ' + agents[t.id] + ' in ' + report().project.name">Refresh copy</button>
           } @else if (working(t) && !isVerified(t) && !plannedVerify(t.id)) {

@@ -1,4 +1,19 @@
+import { needsCopy, needsRepoint, staleCopy } from './agent-status';
+import type { TargetReport } from './store';
+
 export type FixIntent = 'repoint' | 'copy' | 'adopt';
+
+/**
+ * The Repoint, Copy instead or Refresh copy button drawn from `feeds`, for a target with no doctor reading.
+ * When doctor has read the folder, its fix is the only source of those buttons: a null fix means none is offered.
+ */
+export function feedsFix(t: TargetReport): 'repoint' | 'copy' | 'refresh' | null {
+  if (t.wiring) return null;
+  if (needsRepoint(t)) return 'repoint';
+  if (needsCopy(t)) return 'copy';
+  if (staleCopy(t)) return 'refresh';
+  return null;
+}
 
 /**
  * Which queued change mends a folder, from the argv of the `link` command doctor offers (never run by the page).

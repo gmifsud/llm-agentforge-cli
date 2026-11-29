@@ -1,7 +1,7 @@
 import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { AGENTS, Store, type ProjectReport, type TargetReport, type WorktreeReport } from './store';
-import { fixIntent, type FixIntent } from './wiring-fix';
+import { feedsFix, fixIntent, type FixIntent } from './wiring-fix';
 import { fitBudget, libraryEntries, resolveRules } from './set-rules';
 import { DEFAULT_BUDGET_CHARS } from './sets';
 import { adoptSummary } from './skill-actions';
@@ -83,6 +83,7 @@ export class ProjectDetail {
   }
 
   /** What doctor says, and the one change that mends it. The page only queues the change; it never runs the argv. */
+  feedsFix = feedsFix;
   fixOf(t: TargetReport) { return fixIntent(t.wiring?.fix ?? null, !!t.adoptable); }
   fixLabel(t: TargetReport, intent: FixIntent) {
     return intent === 'repoint' ? 'Repoint' : intent === 'copy' ? (staleCopy(t) ? 'Refresh copy' : 'Copy instead') : 'Adopt';
