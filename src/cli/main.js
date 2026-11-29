@@ -58,6 +58,7 @@ Usage:
                                              descriptions. type is skill, name (orcaflex-*), source or category.
                                              Excludes apply after includes. The set is built at once.
   agentforge set suggest [--prefer cat1,cat2] [--budget N] [--name NAME] [--json]
+                                             (categories may also be separate words: --prefer cat1 cat2)
                                              what each category costs against the listing budget; with --prefer it
                                              fills the budget in that order and prints the set create command
   agentforge set list [--json]               every set and how many skills it holds
@@ -599,7 +600,8 @@ function cmdSet(positional, { paths, env, opts, log, elog, stdout }) {
       }
       const setName = opts.name || 'starter';
       validateSetName(setName);
-      const preferred = String(opts.prefer || '').split(',').map((s) => s.trim().replace(/^category:/i, '')).filter(Boolean);
+      // PowerShell turns an unquoted a,b,c into separate words, so any word after --prefer's value is a category too.
+      const preferred = [opts.prefer || '', ...positional.slice(1)].join(',').split(',').map((s) => s.trim().replace(/^category:/i, '')).filter(Boolean);
       const result = suggestSet({ paths, env, preferred, budgetChars, name: setName });
       if (opts.json) { stdout.write(JSON.stringify(result, null, 2) + '\n'); return 0; }
       log.step('agentforge set suggest');

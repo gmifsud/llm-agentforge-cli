@@ -72,6 +72,15 @@ test('the command set suggest prints really makes a set that fits the budget', (
   assert.deepEqual(shown.skills.sort(), ['a1', 'a2', 'b1']);
 });
 
+test('set suggest takes the categories however the shell hands them over: one list, or separate words as PowerShell does for an unquoted a,b,c', (t) => {
+  const { suggest } = world(t, SKILLS);
+  const names = (r) => r.report.proposal.rules.filter((x) => x.type === 'category').map((x) => x.value);
+  assert.deepEqual(names(suggest('--budget', '700', '--prefer', 'alpha,beta')), ['alpha', 'beta'], 'one comma list');
+  assert.deepEqual(names(suggest('--budget', '700', '--prefer', 'alpha', 'beta')), ['alpha', 'beta'], 'separate words: PowerShell splits an unquoted list');
+  assert.deepEqual(names(suggest('--budget', '700', '--prefer', 'alpha', 'beta,gamma')), ['alpha', 'beta', 'gamma'], 'a mix');
+  assert.deepEqual(names(suggest('--budget', '700', '--prefer', 'category:alpha,category:beta')), ['alpha', 'beta'], 'with the category: prefix');
+});
+
 test('set suggest: a category that does not exist is named and skipped, and the rest still counts', (t) => {
   const { suggest } = world(t, SKILLS);
   const { code, report } = suggest('--budget', '700', '--prefer', 'nope,gamma');
