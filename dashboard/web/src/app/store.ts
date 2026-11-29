@@ -2,8 +2,8 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { savedChangesPreference, saveChangesPreference } from './changes-presentation';
-import type { Catalog, Context, SetRule, SkillDocument, Change, ChangeKind, ChangePreview, ChangeResult, ApplyResponse, Source, Suggestion, SuggestResponse, TargetReport, Skill, Collision, KeptIssue, SkillComparison } from '../../../contracts';
-export type { Catalog, Context, Skill, KeptIssue, SetRule, SetInfo, Shadow, SetAsideItem, Adoptable, Source, ProjectReport, TargetReport, Change, ChangePreview, ChangeResult, Feeds, Collision, SkillComparison, Suggestion, DiffHunk, LintFinding } from '../../../contracts';
+import type { Catalog, Context, SetRule, SkillDocument, Change, ChangeKind, ChangePreview, ChangeResult, ApplyResponse, Source, Suggestion, SuggestResponse, TargetReport, Skill, Collision, KeptIssue, SkillComparison, WorktreeReport } from '../../../contracts';
+export type { Catalog, Context, Skill, KeptIssue, SetRule, SetInfo, Shadow, SetAsideItem, Adoptable, Source, ProjectReport, TargetReport, Change, ChangePreview, ChangeResult, Feeds, Collision, SkillComparison, Suggestion, DiffHunk, LintFinding, WorktreeReport } from '../../../contracts';
 
 export const PAGE_SIZE = 50;
 const API = '/api/v1';
@@ -324,6 +324,8 @@ export class Store {
   skillById(id: string) { return this.catalog()?.skills.find(x => x.id === id) || null; }
 
   private get<T>(path: string) { return firstValueFrom(this.http.get<T>(API + path, { headers: READ })); }
+  /** How each worktree of a project's repository wires its agents. Read when a project is opened; null when there is nothing to compare. */
+  worktrees(projectId: string) { return this.get<WorktreeReport | null>(`/projects/${projectId}/worktrees`); }
   private post<T>(path: string, body: unknown) { return firstValueFrom(this.http.post<T>(API + path, body, { headers: WRITE })); }
 
   async start() { if (!this.context()) await this.refresh(); }

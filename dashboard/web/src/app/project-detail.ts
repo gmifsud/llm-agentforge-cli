@@ -1,10 +1,14 @@
 import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { AGENTS, Store, type ProjectReport, type TargetReport } from './store';
+import { AGENTS, Store, type ProjectReport, type TargetReport, type WorktreeReport } from './store';
+import { fixIntent, type FixIntent } from './wiring-fix';
 import { fitBudget, libraryEntries, resolveRules } from './set-rules';
 import { DEFAULT_BUDGET_CHARS } from './sets';
 import { adoptSummary } from './skill-actions';
 import { INVOKE, agentState, isVerified, isWorking, needsCopy, needsRepoint, staleCopy, unwiredNames, verifiedLine } from './agent-status';
+
+/** src/domain/wiring.js's WIRING.VAULT_LINK, which the server sends as wiring.kind. */
+const WIRING_VAULT_LINK = 'vault-link';
 
 /**
  * Everything about one project: what each agent reads, the actions that fix it, and the wire form.
@@ -78,9 +82,44 @@ export class ProjectDetail {
     this.choosing.set('');
   }
 
+  /** What doctor says, and the one change that mends it. The page only queues the change; it never runs the argv. */
+  fixOf(t: TargetReport) { return fixIntent(t.wiring?.fix ?? null, !!t.adoptable); }
+  fixLabel(t: TargetReport, intent: FixIntent) {
+    return intent === 'repoint' ? 'Repoint' : intent === 'copy' ? (staleCopy(t) ? 'Refresh copy' : 'Copy instead') : 'Adopt';
+  }
+  fixAria(t: TargetReport, intent: FixIntent) {
+    const who = `${AGENTS[t.id]} in ${this.report().project.name}`;
+    return intent === 'repoint' ? `Repoint ${who} to the library` : intent === 'copy' ? `Give ${who} a copy of the library` : `Adopt the skills folder of ${who}`;
+  }
+  applyFix(t: TargetReport) {
+    const intent = this.fixOf(t); if (!intent) return;
+    if (intent === 'repoint') this.s.repoint(this.id(), t);
+    else if (intent === 'copy') this.s.copyFor(this.id(), t);
+    else this.adopting.set(t.id);   // Adopt shows what it will do first; its Review button calls the store's adopt
+  }
+
+  /** Worktrees of this project's repository, asked for when the panel opens. Null until answered, and when the answer is none or an error. */
+  worktrees = signal<WorktreeReport | null>(null);
+  private worktreeRequest = 0;
+  worktreeNote(t: TargetReport) {
+    const n = this.worktrees()?.folders[t.id] ?? 0;
+    return n > 1 ? `${AGENTS[t.id]} will list each skill ${n} times (${n} worktrees have a skills folder).` : '';
+  }
+  vaultNote(t: TargetReport) {
+    const gap = this.s.catalog()?.vaultGap;
+    return t.wiring?.kind === WIRING_VAULT_LINK && gap ? `${gap.skills} skills from ${gap.sources} sources are not on this link.` : '';
+  }
+  private async loadWorktrees(id: string) {
+    const request = ++this.worktreeRequest;
+    this.worktrees.set(null);
+    let report: WorktreeReport | null = null;
+    try { report = await this.s.worktrees(id); } catch { report = null; }
+    if (request === this.worktreeRequest) this.worktrees.set(report);
+  }
+
   constructor() {
     // Choosing another project closes a half-filled wire form; a refresh of the same project does not.
-    effect(() => { this.id(); untracked(() => { this.wiring.set(false); this.choosing.set(''); this.adopting.set(''); }); });
+    effect(() => { const id = this.id(); untracked(() => { this.wiring.set(false); this.choosing.set(''); this.adopting.set(''); void this.loadWorktrees(id); }); });
   }
 
   plannedFor(target: string) {

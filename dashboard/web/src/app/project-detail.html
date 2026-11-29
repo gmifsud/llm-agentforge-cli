@@ -10,8 +10,12 @@
       <li [class]="'agent ' + state(t).tone" [class.planned]="plannedFor(t.id)" [class.copied]="t.feeds === 'copy'" [class.verified]="isVerified(t)">
         <span class="agent-name">{{ agents[t.id] }}</span>
         <span class="agent-state">
-          @if (plannedFor(t.id)) { Will read the library } @else { {{ state(t).text }} }
+          @if (plannedFor(t.id)) { Will read the library } @else if (t.wiring) { {{ t.wiring.summary }} } @else { {{ state(t).text }} }
         </span>
+        @if (!plannedFor(t.id)) {
+          @if (vaultNote(t); as note) { <span class="agent-doc">{{ note }}</span> }
+          @if (worktreeNote(t); as note) { <span class="agent-doc">{{ note }}</span> }
+        }
         @if (working(t) && !plannedFor(t.id)) {
           @if (plannedVerify(t.id)) { <span class="agent-doc planned-note">Will be checked when you apply</span> }
           @else if (verified(t); as v) { <span class="agent-doc" [class.verified-line]="v.good" [class.caution-line]="!v.good">{{ v.text }}</span> }
@@ -21,7 +25,9 @@
         @if (plannedAdopt(t.id)) { <span class="agent-doc planned-note">Will be adopted when you apply</span> }
         @if (t.feeds !== 'none' || t.docExists) { <span class="agent-doc">{{ t.doc }} {{ t.docExists ? 'present' : 'missing' }}</span> }
         @if (!plannedFor(t.id)) {
-          @if (needsRepoint(t)) {
+          @if (fixOf(t); as intent) {
+            <button type="button" class="quiet tiny" (click)="applyFix(t)" [disabled]="s.applying()" [attr.aria-label]="fixAria(t, intent)">{{ fixLabel(t, intent) }}</button>
+          } @else if (needsRepoint(t)) {
             <button type="button" class="quiet tiny" (click)="s.repoint(report().project.id, t)" [disabled]="s.applying()"
                     [attr.aria-label]="'Repoint ' + agents[t.id] + ' in ' + report().project.name + ' to the library'">Repoint</button>
           } @else if (needsCopy(t)) {
@@ -34,7 +40,7 @@
             <button type="button" class="quiet tiny" (click)="s.verify(report().project.id, t)" [disabled]="s.applying()"
                     [attr.aria-label]="'Verify ' + agents[t.id] + ' in ' + report().project.name">Verify</button>
           }
-          @if (t.adoptable && !plannedAdopt(t.id)) {
+          @if (t.adoptable && !plannedAdopt(t.id) && fixOf(t) !== 'adopt') {
             <button type="button" class="quiet tiny" (click)="adopting.set(t.id)" [disabled]="s.applying()"
                     [attr.aria-label]="'Adopt the skills folder of ' + agents[t.id] + ' in ' + report().project.name">Adopt</button>
           }
