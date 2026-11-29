@@ -6,7 +6,8 @@ import { AGENTS, Store, type Source, type ProjectReport } from './store';
 import { LibraryCard } from './library-card';
 
 import { sourceLabel, sourceStatus } from './source-status';
-import { INVOKE, agentState, isVerified, isWorking, needsCopy, needsRepoint, staleCopy, unwiredNames, verifiedLine } from './agent-status';
+import { INVOKE, agentState, isVerified, isWorking, unwiredNames, verifiedLine } from './agent-status';
+import { mapFix, wiringStatus } from './wiring-fix';
 
 interface Cable { id: string; d: string; tone: 'live' | 'caution' | 'fault' | 'planned' | 'idle'; stub: boolean }
 
@@ -78,9 +79,9 @@ export class Board implements OnInit, OnDestroy {
   verified = verifiedLine;
   isVerified = isVerified;
   working = isWorking;
-  needsRepoint = needsRepoint;
-  needsCopy = needsCopy;
-  staleCopy = staleCopy;
+  /** The status line and fix button are the project panel's: doctor's reading when there is one (see wiring-fix.ts). */
+  status = wiringStatus;
+  fix = mapFix;
   plannedVerify(projectId: string, target: string) { return this.s.pendingFor('project.verify', a => a['projectId'] === projectId && a['target'] === target).length > 0; }
 
   /** Agents worth a row: anything wired, broken, copied or about to be wired. */

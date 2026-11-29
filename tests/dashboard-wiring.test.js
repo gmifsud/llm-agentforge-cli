@@ -17,6 +17,8 @@ test('each project target carries its doctor wiring, and the gap is a count only
   assert.equal(typeof claude.wiring.summary, 'string');
   assert.deepEqual(claude.wiring.fix, ['link', '--path', f.project, '--target', 'claude', '--force']);
   assert.equal(codex.wiring.kind, WIRING.OTHER_LINK);
+  assert.deepEqual(codex.wiring.fix, ['link', '--path', f.project, '--target', 'codex', '--force']);
+  assert.equal(codex.wiring.fix.at(-1), '--force');
   assert.ok(!JSON.stringify(catalog).includes('--no-preserve'));
   assert.ok(catalog.vaultGap === null || (typeof catalog.vaultGap.skills === 'number' && typeof catalog.vaultGap.sources === 'number' && !('names' in catalog.vaultGap)));
 });

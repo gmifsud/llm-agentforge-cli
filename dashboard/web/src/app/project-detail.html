@@ -10,7 +10,7 @@
       <li [class]="'agent ' + state(t).tone" [class.planned]="plannedFor(t.id)" [class.copied]="t.feeds === 'copy'" [class.verified]="isVerified(t)">
         <span class="agent-name">{{ agents[t.id] }}</span>
         <span class="agent-state">
-          @if (plannedFor(t.id)) { Will read the library } @else if (t.wiring) { {{ t.wiring.summary }} } @else { {{ state(t).text }} }
+          @if (plannedFor(t.id)) { Will read the library } @else { {{ status(t) }} }
         </span>
         @if (!plannedFor(t.id)) {
           @if (vaultNote(t); as note) { <span class="agent-doc">{{ note }}</span> }

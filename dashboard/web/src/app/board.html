@@ -133,7 +133,7 @@
                 <span class="jack in" [attr.data-jack]="'tgt:' + report.project.id + ':' + t.id"></span>
                 <span class="agent-name">{{ agents[t.id] }}</span>
                 <span class="agent-state">
-                  @if (plannedFor(report.project.id, t.id)) { Will read the library } @else { {{ state(t).text }} }
+                  @if (plannedFor(report.project.id, t.id)) { Will read the library } @else { {{ status(t) }} }
                 </span>
                 @if (working(t) && !plannedFor(report.project.id, t.id)) {
                   @if (plannedVerify(report.project.id, t.id)) { <span class="agent-doc planned-note">Will be checked when you apply</span> }
@@ -143,13 +143,13 @@
                 }
                 @if (t.feeds !== 'none' || t.docExists) { <span class="agent-doc">{{ t.doc }} {{ t.docExists ? 'present' : 'missing' }}</span> }
                 @if (!plannedFor(report.project.id, t.id)) {
-                  @if (needsRepoint(t)) {
+                  @if (fix(t) === 'repoint') {
                     <button type="button" class="quiet tiny" (click)="s.repoint(report.project.id, t)" [disabled]="s.applying()"
                             [attr.aria-label]="'Repoint ' + agents[t.id] + ' in ' + report.project.name + ' to the library'">Repoint</button>
-                  } @else if (needsCopy(t)) {
+                  } @else if (fix(t) === 'copy') {
                     <button type="button" class="quiet tiny" (click)="s.copyFor(report.project.id, t)" [disabled]="s.applying()"
                             [attr.aria-label]="'Give ' + agents[t.id] + ' in ' + report.project.name + ' a copy of the library'">Copy instead</button>
-                  } @else if (staleCopy(t)) {
+                  } @else if (fix(t) === 'refresh') {
                     <button type="button" class="quiet tiny" (click)="s.copyFor(report.project.id, t)" [disabled]="s.applying()"
                             [attr.aria-label]="'Refresh the copy for ' + agents[t.id] + ' in ' + report.project.name">Refresh copy</button>
                   } @else if (working(t) && !isVerified(t) && !plannedVerify(report.project.id, t.id)) {

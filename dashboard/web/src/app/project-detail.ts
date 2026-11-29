@@ -1,11 +1,11 @@
 import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { AGENTS, Store, type ProjectReport, type TargetReport, type WorktreeReport } from './store';
-import { feedsFix, fixIntent, type FixIntent } from './wiring-fix';
+import { feedsFix, fixIntent, wiringStatus, type FixIntent } from './wiring-fix';
 import { fitBudget, libraryEntries, resolveRules } from './set-rules';
 import { DEFAULT_BUDGET_CHARS } from './sets';
 import { adoptSummary } from './skill-actions';
-import { INVOKE, agentState, isVerified, isWorking, needsCopy, needsRepoint, staleCopy, unwiredNames, verifiedLine } from './agent-status';
+import { INVOKE, agentState, isVerified, isWorking, staleCopy, unwiredNames, verifiedLine } from './agent-status';
 
 /** src/domain/wiring.js's WIRING.VAULT_LINK, which the server sends as wiring.kind. */
 const WIRING_VAULT_LINK = 'vault-link';
@@ -26,8 +26,6 @@ export class ProjectDetail {
   verified = verifiedLine;
   isVerified = isVerified;
   working = isWorking;
-  needsRepoint = needsRepoint;
-  needsCopy = needsCopy;
   staleCopy = staleCopy;
 
   private id = computed(() => this.report().project.id);
@@ -84,13 +82,15 @@ export class ProjectDetail {
 
   /** What doctor says, and the one change that mends it. The page only queues the change; it never runs the argv. */
   feedsFix = feedsFix;
+  status = wiringStatus;
   fixOf(t: TargetReport) { return fixIntent(t.wiring?.fix ?? null, !!t.adoptable); }
   fixLabel(t: TargetReport, intent: FixIntent) {
     return intent === 'repoint' ? 'Repoint' : intent === 'copy' ? (staleCopy(t) ? 'Refresh copy' : 'Copy instead') : 'Adopt';
   }
   fixAria(t: TargetReport, intent: FixIntent) {
     const who = `${AGENTS[t.id]} in ${this.report().project.name}`;
-    return intent === 'repoint' ? `Repoint ${who} to the library` : intent === 'copy' ? `Give ${who} a copy of the library` : `Adopt the skills folder of ${who}`;
+    if (intent === 'copy') return staleCopy(t) ? `Refresh the copy for ${who}` : `Give ${who} a copy of the library`;
+    return intent === 'repoint' ? `Repoint ${who} to the library` : `Adopt the skills folder of ${who}`;
   }
   applyFix(t: TargetReport) {
     const intent = this.fixOf(t); if (!intent) return;
@@ -108,7 +108,8 @@ export class ProjectDetail {
   }
   vaultNote(t: TargetReport) {
     const gap = this.s.catalog()?.vaultGap;
-    return t.wiring?.kind === WIRING_VAULT_LINK && gap ? `${gap.skills} skills from ${gap.sources} sources are not on this link.` : '';
+    return t.wiring?.kind === WIRING_VAULT_LINK && gap
+      ? `${gap.skills} ${gap.skills === 1 ? 'skill' : 'skills'} from ${gap.sources} ${gap.sources === 1 ? 'source' : 'sources'} ${gap.skills === 1 ? 'is' : 'are'} not on this link.` : '';
   }
   private async loadWorktrees(id: string) {
     const request = ++this.worktreeRequest;
