@@ -13,6 +13,9 @@ const ERROR = Object.freeze({
   LARGE: 'DOCUMENT_TOO_LARGE', LIMIT: 'CATALOG_LIMIT', BUSY: 'BUSY', TIMEOUT: 'READ_TIMEOUT',
   UNAVAILABLE: 'UNAVAILABLE', CHANGED: 'FILE_CHANGED', INTERNAL: 'INTERNAL_ERROR', METHOD: 'METHOD_NOT_ALLOWED',
 });
+/** The query keys each read operation accepts. Every operation not named here accepts none. */
+const QUERY_KEYS = Object.freeze({ explain: ['target', 'skill'], document: ['generation'], compare: ['generation'] });
+const allowedQuery = (operation, keys) => keys.every(k => (QUERY_KEYS[operation] || []).includes(k));
 class ReadError extends Error {
   constructor(code, message, status = 503) { super(message); this.code = code; this.status = status; }
 }
@@ -24,4 +27,4 @@ function errorDto(error) {
     retryable: known && [503, 504, 409].includes(error.status),
   } };
 }
-module.exports = { LIMITS, API, API_HEADER, API_HEADER_VALUE, WRITE_HEADER, WRITE_ROUTES, SUGGEST_ROUTE, HOST, ERROR, ReadError, errorDto };
+module.exports = { LIMITS, API, API_HEADER, API_HEADER_VALUE, WRITE_HEADER, WRITE_ROUTES, SUGGEST_ROUTE, HOST, ERROR, ReadError, errorDto, allowedQuery };

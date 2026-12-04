@@ -28,6 +28,8 @@ const { describeWirings, listSkillNames } = require('../../src/application/wirin
 const { WIRING } = require('../../src/domain/wiring');
 const { inspectRepo } = require('../../src/application/worktrees');
 const { createGit } = require('../../src/infra/git');
+const { explainSkill } = require('../../src/application/explain');
+const { AgentforgeError } = require('../../src/domain/errors');
 
 const COMPARE_LIMITS = Object.freeze({ maxFiles: 500, maxBytes: 5 * 1024 * 1024 });
 const RUNS_CODE = /\.(sh|bash|ps1|psm1|bat|cmd|py|js|mjs|cjs|ts|rb|pl|exe)$/i;
@@ -601,6 +603,41 @@ class ReadService {
     catch (e) {
       if (e instanceof ReadError) throw e;
       throw new ReadError(ERROR.UNAVAILABLE, 'Worktrees could not be inspected.');
+    }
+  }
+
+  /**
+   * Why `skill` does or does not reach one agent in this project: the CLI's `explain`, unchanged. Asked for on demand, never by refresh().
+   * Nothing is written. A missing or malformed target or skill, and a usage error from the core, are 400s.
+   * @returns {import('../contracts').Explanation}
+   */
+  explain(id, target, skill) {
+    this.context();   // validates the configuration and re-reads the project list, as project() does
+    const project = this.projects.find(p => p.id === id);
+    if (!project) throw new ReadError(ERROR.NOT_FOUND, 'Project not configured for this session.', 404);
+    if (typeof target !== 'string' || !target || typeof skill !== 'string' || !skill) {
+      throw new ReadError(ERROR.INVALID, 'Name one agent with target and a skill with skill.', 400);
+    }
+    if (!project.local) throw new ReadError(ERROR.BOUNDARY, 'Network and WSL folders are outside this local session.', 403);
+    let state;
+    try { state = availability(project.path); } catch { state = 'unreadable'; }
+    if (state !== 'available') throw new ReadError(ERROR.UNAVAILABLE, state === 'missing' ? 'This folder no longer exists.' : 'This folder could not be read.');
+    // The core follows the agents' links and reads every source; check their local boundaries first, as project() and refresh() do.
+    for (const t of Object.values(TARGETS)) {
+      localPath(path.join(project.path, t.dir, 'skills'));
+      localPath(path.join(project.path, t.doc));
+    }
+    try {
+      contained(this.paths.homedir, this.paths.reposJson);
+      for (const repo of loadRegistry(this.paths).repositories) localPath(sourceRootFor(this.paths, repo));
+      localPath(this.paths.mergedSkills);
+    } catch (e) { throw this.configError(e); }
+    // A --vault session names its vault as the CLI's --vault would; the core takes it through the environment.
+    const env = this.vault ? { ...this.env, AGENTFORGE_VAULT_ROOT: path.resolve(this.vault) } : this.env;
+    try { return explainSkill({ paths: this.paths, env, projectRoot: project.path, target, skill }); }
+    catch (e) {
+      if (e instanceof AgentforgeError && e.code === 'USAGE') throw new ReadError(ERROR.INVALID, e.message, 400);
+      throw e;
     }
   }
 }

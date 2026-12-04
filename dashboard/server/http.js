@@ -5,7 +5,7 @@ const path = require('node:path');
 const { Reader } = require('./reader');
 const { contained } = require('./read-service');
 const { SuggestPool, suggestTimeoutMs } = require('./suggest-service');
-const { API, API_HEADER, API_HEADER_VALUE, WRITE_HEADER, WRITE_ROUTES, SUGGEST_ROUTE, HOST, ERROR, LIMITS, ReadError, errorDto } = require('./constants');
+const { API, API_HEADER, API_HEADER_VALUE, WRITE_HEADER, WRITE_ROUTES, SUGGEST_ROUTE, HOST, ERROR, LIMITS, ReadError, errorDto, allowedQuery } = require('./constants');
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ico': 'image/x-icon', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 const CLIENT_ROUTES = new Set(['/', '/library', '/map', '/fleet', '/sets']);
@@ -71,14 +71,16 @@ async function createDashboard({ options, assetRoot = path.resolve(__dirname, '.
           const doc = decoded.match(/^\/api\/v1\/skills\/([a-f0-9]{64})\/document$/);
           const project = decoded.match(/^\/api\/v1\/projects\/([a-f0-9]{64})$/);
           const worktrees = decoded.match(/^\/api\/v1\/projects\/([a-f0-9]{64})\/worktrees$/);
+          const explain = decoded.match(/^\/api\/v1\/projects\/([a-f0-9]{64})\/explain$/);
           const cmp = decoded.match(/^\/api\/v1\/skills\/([a-f0-9]{64})\/compare\/([a-f0-9]{64})$/);
           if (doc) { operation = 'document'; args = [doc[1], url.searchParams.get('generation')]; }
           else if (cmp) { operation = 'compare'; args = [cmp[1], cmp[2], url.searchParams.get('generation')]; }
           else if (project) { operation = 'project'; args = [project[1]]; }
           else if (worktrees) { operation = 'worktrees'; args = [worktrees[1]]; }
+          else if (explain) { operation = 'explain'; args = [explain[1], url.searchParams.get('target'), url.searchParams.get('skill')]; }
           else throw new ReadError(ERROR.NOT_FOUND, 'Read endpoint not found.', 404);
         }
-        if ([...url.searchParams.keys()].some(k => !['document', 'compare'].includes(operation) || k !== 'generation')) throw new ReadError(ERROR.INVALID, 'Unsupported query parameter.', 400);
+        if (!allowedQuery(operation, [...url.searchParams.keys()])) throw new ReadError(ERROR.INVALID, 'Unsupported query parameter.', 400);
         if (req.method === 'HEAD') { res.writeHead(204); res.end(); return; }
         json(200, await reader.run(operation, args)); return;
       }

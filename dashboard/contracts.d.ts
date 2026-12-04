@@ -79,6 +79,14 @@ export interface WorktreeReport {
   rows: { path: string; branch: string | null; main: boolean; current: boolean; gone: boolean; targets: Record<string, { kind: string; mark: string }> }[];
   /** How many worktrees have a folder for each agent. */ folders: Record<string, number>;
 }
+export type ExplainStepId = 'source' | 'merge' | 'set' | 'delivery' | 'rules' | 'shadow' | 'listing';
+/** ok and degraded reach the agent (degraded with a caveat); lost does not; skipped was not reached because an earlier step lost the skill. fix is the argv of a command that mends it (never run by the page), or null. */
+export interface ExplainStep { id: ExplainStepId; status: 'ok' | 'degraded' | 'lost' | 'skipped'; summary: string; fix: string[] | null }
+/** Why one skill does or does not reach one agent in a project, as `agentforge explain --json` says it. steps is always all seven, in order; lostAt is the first lost step, or null. */
+export interface Explanation {
+  skill: string; target: string; projectRoot: string; folder: string; wiring: { kind: string; mark: string };
+  steps: ExplainStep[]; reaches: boolean; lostAt: ExplainStepId | null; degraded: boolean; verdict: string;
+}
 /** added: new in the library. removed: gone. changed: the content differs. moved: the same content, from another source. */
 export interface LockChanges { builtAt: string; first: boolean; added: string[]; removed: string[]; changed: string[]; moved: string[] }
 export interface Catalog {
