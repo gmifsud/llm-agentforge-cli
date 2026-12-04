@@ -2,8 +2,8 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { savedChangesPreference, saveChangesPreference } from './changes-presentation';
-import type { Catalog, Context, SetRule, SkillDocument, Change, ChangeKind, ChangePreview, ChangeResult, ApplyResponse, Source, Suggestion, SuggestResponse, TargetReport, Skill, Collision, KeptIssue, SkillComparison, WorktreeReport } from '../../../contracts';
-export type { Catalog, Context, Skill, KeptIssue, SetRule, SetInfo, Shadow, SetAsideItem, Adoptable, Source, ProjectReport, TargetReport, Change, ChangePreview, ChangeResult, Feeds, Collision, SkillComparison, Suggestion, DiffHunk, LintFinding, WorktreeReport } from '../../../contracts';
+import type { Catalog, Context, SetRule, SkillDocument, Change, ChangeKind, ChangePreview, ChangeResult, ApplyResponse, Source, Suggestion, SuggestResponse, TargetReport, Skill, Collision, KeptIssue, SkillComparison, WorktreeReport, Explanation } from '../../../contracts';
+export type { Catalog, Context, Skill, KeptIssue, SetRule, SetInfo, Shadow, SetAsideItem, Adoptable, Source, ProjectReport, TargetReport, Change, ChangePreview, ChangeResult, Feeds, Collision, SkillComparison, Suggestion, DiffHunk, LintFinding, WorktreeReport, Explanation, ExplainStep } from '../../../contracts';
 
 export const PAGE_SIZE = 50;
 const API = '/api/v1';
@@ -326,6 +326,10 @@ export class Store {
   private get<T>(path: string) { return firstValueFrom(this.http.get<T>(API + path, { headers: READ })); }
   /** How each worktree of a project's repository wires its agents. Read when a project is opened; null when there is nothing to compare. */
   worktrees(projectId: string) { return this.get<WorktreeReport | null>(`/projects/${projectId}/worktrees`); }
+  /** Why a skill does or does not reach one agent in a project. Asked for on demand; nothing is written. */
+  explain(projectId: string, target: string, skill: string) {
+    return this.get<Explanation>(`/projects/${projectId}/explain?target=${encodeURIComponent(target)}&skill=${encodeURIComponent(skill)}`);
+  }
   private post<T>(path: string, body: unknown) { return firstValueFrom(this.http.post<T>(API + path, body, { headers: WRITE })); }
 
   async start() { if (!this.context()) await this.refresh(); }

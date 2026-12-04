@@ -1,7 +1,9 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
-import { RouterLink } from '@angular/router';
-import { Store, type Shadow, type Skill, type SkillView } from './store';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { AGENTS, Store, type Explanation, type Shadow, type Skill, type SkillView } from './store';
+import { explainAction, fixCommand } from './explain-fix';
 import { differenceText } from './skill-actions';
 import { SetAsideList } from './set-aside-list';
 import { ClashQueue } from './clash-queue';
@@ -121,6 +123,34 @@ const TOOL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', ge
               </ul>
             </section>
           }
+          <section class="explain" aria-label="Why this skill">
+            <div class="field">
+              <label for="explain-agent">Agent</label>
+              <select id="explain-agent" (change)="explainTarget.set($any($event.target).value)" [disabled]="!explainProject() || explaining()">
+                @for (t of explainAgents(); track t.id) { <option [value]="t.id" [selected]="t.id === explainAgent()">{{ t.name }}</option> }
+              </select>
+            </div>
+            <button type="button" class="quiet" (click)="explain(skill)" [disabled]="!explainProject() || !explainAgent() || explaining() || s.stale()">{{ explaining() ? 'Checking…' : 'Why this skill' }}</button>
+            @if (!explainProject()) { <p class="fine">Open a project in Fleet first.</p> }
+            @else { <p class="fine">Checks {{ explainProject()!.name }}. Nothing is changed.</p> }
+            @if (explainError(); as e) { <p class="notice fault" role="alert">{{ e }}</p> }
+            @if (explained(); as x) {
+              <h3>{{ x.verdict }}</h3>
+              <ol class="steps">
+                @for (step of x.steps; track step.id) {
+                  <li [attr.data-status]="step.status">
+                    <span class="tag" [class.runs]="step.status === 'lost'">{{ step.status }}</span> {{ step.summary }}
+                    @if (step.fix; as fix) {
+                      @if (action(fix) === 'rebuild') {
+                        @if (rebuildQueued()) { <span class="planned-note">Rebuild is in your changes</span> }
+                        @else { <button type="button" class="quiet tiny" (click)="s.rebuild()" [disabled]="s.applying()">Rebuild the library</button> }
+                      } @else { <code class="path">{{ command(fix) }}</code> }
+                    }
+                  </li>
+                }
+              </ol>
+            }
+          </section>
           <button type="button" class="primary" (click)="s.readDocument(skill.id)" [disabled]="s.reading() || s.stale()">{{ s.documentBusy() ? 'Opening…' : 'Read SKILL.md' }}</button>
           @if (s.documentError()) { <p class="notice fault" role="alert">{{ s.documentError() }}</p> }
           @if (s.document(); as doc) {
@@ -137,9 +167,10 @@ const TOOL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', ge
 ` })
 export class Library {
   s = inject(Store);
+  private query = toSignal(inject(ActivatedRoute).queryParamMap, { requireSync: true });
   detail = signal(!!this.s.skillId());
   view(value: SkillView) { this.s.view.set(value); this.s.page.set(0); }
-  select(id: string) { this.s.selectSkill(id); this.detail.set(true); }
+  select(id: string) { this.s.selectSkill(id); this.detail.set(true); this.explainRun++; this.explaining.set(false); this.explainError.set(null); this.explanation.set(null); }
   back() { this.detail.set(false); setTimeout(() => document.querySelector<HTMLButtonElement>(`[data-skill="${this.s.skillId()}"]`)?.focus()); }
   keptRows = computed(() => this.s.attention().filter(r => r.issue));
   /** Issues about this skill: it is the kept copy, or the original a kept copy was made from. */
@@ -153,6 +184,38 @@ export class Library {
   problemCount() { const h = this.s.catalog()?.health; return h ? new Set([...h.findings.filter(f => f.severity !== 'info').map(f => f.skillId), ...h.shadows.map(x => x.skillId)]).size : 0; }
   toolName(t: string) { return TOOL[t] || t; }
   difference = differenceText;
+
+  // Why this skill: asked for on demand. The page writes nothing except the existing rebuild queue.
+  /** The open project: the one named by ?project=, else the only project in this session. */
+  explainProject = computed(() => {
+    const wanted = this.query().get('project'), c = this.s.context();
+    return (wanted && this.s.catalog()?.projects.find(p => p.project.id === wanted)?.project) || (c && c.projects.length === 1 ? c.projects[0] : null);
+  });
+  explainAgents = computed(() => {
+    const id = this.explainProject()?.id;
+    return (this.s.catalog()?.projects.find(p => p.project.id === id)?.targets || []).map(t => ({ id: t.id, name: AGENTS[t.id] || t.id }));
+  });
+  explainTarget = signal('');
+  explainAgent = computed(() => { const list = this.explainAgents(), t = this.explainTarget(); return list.some(a => a.id === t) ? t : list[0]?.id || ''; });
+  explaining = signal(false);
+  explainError = signal<string | null>(null);
+  private explanation = signal<{ skillId: string; result: Explanation } | null>(null);
+  private explainRun = 0;
+  explained = computed(() => { const e = this.explanation(); return e && e.skillId === this.s.skillId() ? e.result : null; });
+  action = explainAction;
+  command = fixCommand;
+  rebuildQueued = computed(() => this.s.pendingFor('library.rebuild', () => true).length > 0);
+  async explain(skill: Skill) {
+    const project = this.explainProject(), target = this.explainAgent(); if (!project || !target || this.explaining()) return;
+    const run = ++this.explainRun;
+    this.explaining.set(true); this.explainError.set(null); this.explanation.set(null);
+    try {
+      const result = await this.s.explain(project.id, target, skill.name);
+      if (run === this.explainRun && skill.id === this.s.skillId()) this.explanation.set({ skillId: skill.id, result });
+    } catch (e: any) {
+      if (run === this.explainRun) this.explainError.set(e?.error?.error?.message || 'The dashboard server is not responding. Check it is still running, then refresh.');
+    } finally { if (run === this.explainRun) this.explaining.set(false); }
+  }
   plannedAside(sh: Shadow) { return this.s.pendingFor('skill.setaside', a => a['tool'] === sh.tool && a['name'] === sh.name).length > 0; }
   tools(list: string[]) { return list.map(t => this.toolName(t)).join(', '); }
   /** The message starts with the folder name, which the heading already shows. */
