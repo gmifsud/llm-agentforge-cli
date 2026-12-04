@@ -651,6 +651,44 @@ describe('client state', () => {
       expect(store.reason(store.skillById('kept-tdd')!)).toBe('In the library');
     });
 
+    describe('Nodus skills', () => {
+      const ADAPTED = 'Adapted from the Nodus layout. The source was not edited.';
+      const REBUILD = 'The copy appears after the library is rebuilt.';
+      const nodus = (built: boolean): Catalog => ({ ...catalog, skills: [{ id: 'nodus-skill', sourceId: 'source', name: 'nodus-skill', relativePath: 'nodus-skill', adapted: { built } }], winnerIds: ['nodus-skill'] });
+      const inspectorText = async (c: Catalog) => {
+        store.catalog.set(c); store.selectSkill('nodus-skill');
+        const fixture = TestBed.createComponent(Library); await fixture.whenStable();
+        return (fixture.nativeElement as HTMLElement).querySelector('aside.inspector')?.textContent || '';
+      };
+
+      it('a built adapted copy says it was adapted and does not mention a rebuild', async () => {
+        const text = await inspectorText(nodus(true));
+        expect(text).toContain(ADAPTED); expect(text).not.toContain(REBUILD);
+      });
+
+      it('an adapted copy not built yet also says it appears after the library is rebuilt', async () => {
+        const text = await inspectorText(nodus(false));
+        expect(text).toContain(ADAPTED); expect(text).toContain(REBUILD);
+      });
+
+      it('a skill that is not adapted carries neither sentence', async () => {
+        store.catalog.set(catalog); store.selectSkill('skill');
+        const fixture = TestBed.createComponent(Library); await fixture.whenStable();
+        const text = (fixture.nativeElement as HTMLElement).textContent || '';
+        expect(text).not.toContain('Adapted from the Nodus layout'); expect(text).not.toContain('Left out, because');
+      });
+
+      it('lists the skills left out under the table, in name order', async () => {
+        store.catalog.set({ ...catalog, notAdapted: [{ name: 'zeta', sourceId: 'source', needs: ['mcp'] }, { name: 'alpha', sourceId: 'source', needs: ['browser', 'shell'] }] });
+        const fixture = TestBed.createComponent(Library); await fixture.whenStable();
+        const host: HTMLElement = fixture.nativeElement;
+        const section = host.querySelector('section.not-adapted')!;
+        expect(section.querySelector('p')?.textContent).toBe('Left out, because only the Nodus app can run them:');
+        expect([...section.querySelectorAll('li')].map(li => li.textContent)).toEqual(['alpha (needs browser, shell)', 'zeta (needs mcp)']);
+        expect(host.querySelector('table')!.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      });
+    });
+
     it('a missing issue needs no clash; Remove queues the unkeep and a rebuild', async () => {
       store.catalog.set(withIssues([issue({ name: 'gone-copy', fromSkill: 'gone', fromSourceId: null, kind: 'missing' })], []));
       expect(store.attention().map(r => [r.name, r.kind])).toEqual([['gone', 'missing']]);
