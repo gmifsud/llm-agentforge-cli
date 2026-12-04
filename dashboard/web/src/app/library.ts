@@ -126,7 +126,7 @@ const TOOL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', ge
           <section class="explain" aria-label="Why this skill">
             <div class="field">
               <label for="explain-agent">Agent</label>
-              <select id="explain-agent" (change)="explainTarget.set($any($event.target).value)" [disabled]="!explainProject() || explaining()">
+              <select id="explain-agent" (change)="chooseAgent($any($event.target).value)" [disabled]="!explainProject()">
                 @for (t of explainAgents(); track t.id) { <option [value]="t.id" [selected]="t.id === explainAgent()">{{ t.name }}</option> }
               </select>
             </div>
@@ -199,19 +199,29 @@ export class Library {
   explainAgent = computed(() => { const list = this.explainAgents(), t = this.explainTarget(); return list.some(a => a.id === t) ? t : list[0]?.id || ''; });
   explaining = signal(false);
   explainError = signal<string | null>(null);
-  private explanation = signal<{ skillId: string; result: Explanation } | null>(null);
+  private explanation = signal<{ skillId: string; projectId: string; target: string; result: Explanation } | null>(null);
   private explainRun = 0;
-  explained = computed(() => { const e = this.explanation(); return e && e.skillId === this.s.skillId() ? e.result : null; });
+  /** Shown only for the skill, project and agent it was asked about. */
+  explained = computed(() => {
+    const e = this.explanation();
+    return e && e.skillId === this.s.skillId() && e.projectId === this.explainProject()?.id && e.target === this.explainAgent() ? e.result : null;
+  });
   action = explainAction;
   command = fixCommand;
   rebuildQueued = computed(() => this.s.pendingFor('library.rebuild', () => true).length > 0);
+  /** Choosing another agent drops the current explanation and ignores any request still on its way. */
+  chooseAgent(id: string) {
+    if (id === this.explainAgent()) return;
+    this.explainRun++; this.explaining.set(false); this.explainError.set(null); this.explanation.set(null);
+    this.explainTarget.set(id);
+  }
   async explain(skill: Skill) {
     const project = this.explainProject(), target = this.explainAgent(); if (!project || !target || this.explaining()) return;
     const run = ++this.explainRun;
     this.explaining.set(true); this.explainError.set(null); this.explanation.set(null);
     try {
       const result = await this.s.explain(project.id, target, skill.name);
-      if (run === this.explainRun && skill.id === this.s.skillId()) this.explanation.set({ skillId: skill.id, result });
+      if (run === this.explainRun && skill.id === this.s.skillId() && project.id === this.explainProject()?.id && target === this.explainAgent()) this.explanation.set({ skillId: skill.id, projectId: project.id, target, result });
     } catch (e: any) {
       if (run === this.explainRun) this.explainError.set(e?.error?.error?.message || 'The dashboard server is not responding. Check it is still running, then refresh.');
     } finally { if (run === this.explainRun) this.explaining.set(false); }
