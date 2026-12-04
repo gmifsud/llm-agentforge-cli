@@ -304,7 +304,9 @@ class ReadService {
           ? { ...skill, root: this.paths.keptDir, directory: row.absolutePath, physicalRoot: localPath(this.paths.keptDir) }
           : { ...skill, root: originalDoc.root, directory: originalDoc.directory, physicalRoot: originalDoc.physicalRoot });
       }
-      const adaptedCopies = [];   // adapted skills whose own folder exists; their documents move there once the clashes are read
+      const adaptedCopies = [];   // adapted skills whose own folder exists; their documents and entries move there once the clashes are read
+      const adaptedEntry = new Map();   // winner id -> its adapted entry, for the category and description the copy will have
+      const unbuiltAdapted = new Set();   // adapted winners whose copy is not built: their source has no frontmatter on purpose
       winnerIds = view.entries.map(e => {
         if (e.kept) return idFor('kept', e.name);
         const winner = skills.find(s => !s.kept && s.name === e.name && documents.get(s.id).directory === e.absolutePath &&
@@ -316,7 +318,9 @@ class ReadService {
           let built = false;
           try { built = fs.lstatSync(directory).isDirectory(); } catch { /* not built yet */ }
           winner.adapted = { built };
-          if (built) adaptedCopies.push({ id: winner.id, directory });
+          if (built) adaptedCopies.push({ id: winner.id, directory, entry: e });
+          else unbuiltAdapted.add(winner.id);
+          adaptedEntry.set(winner.id, e);
         }
         return winner.id;
       });
@@ -357,8 +361,10 @@ class ReadService {
         });
       }
       // The clashes above are matched by each copy's original folder; from here a built adapted copy is read from its own.
-      for (const { id, directory } of adaptedCopies) {
+      // The library diff and the lock snapshot below see the copy's folder too, as after `repo sync`; nothing is written.
+      for (const { id, directory, entry } of adaptedCopies) {
         documents.set(id, { ...documents.get(id), root: this.paths.adaptedDir, directory, physicalRoot: localPath(this.paths.adaptedDir) });
+        entry.absolutePath = directory;
       }
       keptIssues = [
         ...view.kept.filter(k => k.stale).map(k => ({ ...k, kind: 'stale' })),
@@ -371,8 +377,18 @@ class ReadService {
       const linted = winnerIds.map(id => ({ id, ...lintSkill(documents.get(id).directory), ...(keptName.has(id) ? { name: keptName.get(id) } : {}) }));
       // What the set editor needs about each skill in the library: its own category, and how long its description is.
       const byId = new Map(skills.map(s => [s.id, s]));
-      for (const l of linted) { const sk = byId.get(l.id); if (sk) { sk.category = l.category || ''; sk.descriptionChars = (l.description || '').length; } }
-      const findings = linted.flatMap(l => l.findings.map(f => ({ skillId: l.id, skill: l.name, ...f })));
+      // An adapted skill is counted as its copy will be, built or not, as the command line does (src/application/sets.js).
+      for (const l of linted) {
+        const sk = byId.get(l.id);
+        if (!sk) continue;
+        const a = adaptedEntry.get(l.id);
+        sk.category = (a && a.adaptedCategory) || l.category || '';
+        sk.descriptionChars = ((a && a.adaptedDescription) || l.description || '').length;
+      }
+      // An unbuilt copy is linted from its source, which has no frontmatter by design; the copy is linted once it exists.
+      const findings = linted.flatMap(l => l.findings
+        .filter(f => !(f.code === 'NO_FRONTMATTER' && unbuiltAdapted.has(l.id)))
+        .map(f => ({ skillId: l.id, skill: l.name, ...f })));
       const counts = { error: 0, warn: 0, info: 0 };
       for (const f of findings) counts[f.severity]++;
       health = {
