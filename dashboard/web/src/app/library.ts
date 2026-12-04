@@ -59,6 +59,12 @@ const TOOL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', ge
             }
           </tbody>
         </table>
+        @if (leftOut().length) {
+          <section class="not-adapted" aria-label="Skills left out of the library">
+            <p>Left out, because only the Nodus app can run them:</p>
+            <ul>@for (n of leftOut(); track n.sourceId + '/' + n.name) { <li>{{ n.name }} (needs {{ n.needs.join(', ') }})</li> }</ul>
+          </section>
+        }
         @if (!s.visibleSkills().length) { <p class="empty">Nothing matches. Clear the search or choose another view.</p> }
         @if (s.pages() > 1) {
           <nav class="pager" aria-label="Pages">
@@ -81,6 +87,9 @@ const TOOL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', ge
           <h2>{{ skill.name }}</h2>
           <p class="muted">From {{ s.sourceName(skill.sourceId) }}. {{ s.reason(skill) }}.</p>
           <p class="path">{{ slash(skill.relativePath) }}/SKILL.md</p>
+          @if (skill.adapted; as a) {
+            <p class="fine adapted">{{ adaptedNote(a.built) }}</p>
+          }
           @if (s.collision(skill.id); as col) {
             <p>{{ col.candidateIds.length }} sources have a skill called {{ col.name }}.
               <a class="button quiet tiny" [routerLink]="['/compare', col.name]">Compare the copies</a></p>
@@ -137,6 +146,9 @@ export class Library {
   issuesFor(skill: Skill) {
     return (this.s.catalog()?.keptIssues || []).filter(i => (skill.kept ? i.name === skill.name : !!i.fromSourceId && i.fromSourceId === skill.sourceId && i.fromSkill.toLowerCase() === skill.name.toLowerCase()));
   }
+  /** Nodus skills the library leaves out, in name order. */
+  leftOut = computed(() => [...(this.s.catalog()?.notAdapted || [])].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.sourceId < b.sourceId ? -1 : a.sourceId > b.sourceId ? 1 : 0)));
+  adaptedNote(built: boolean) { return 'Adapted from the Nodus layout. The source was not edited.' + (built ? '' : ' The copy appears after the library is rebuilt.'); }
   slash(p: string) { return p.split('\\').join('/'); }
   problemCount() { const h = this.s.catalog()?.health; return h ? new Set([...h.findings.filter(f => f.severity !== 'info').map(f => f.skillId), ...h.shadows.map(x => x.skillId)]).size : 0; }
   toolName(t: string) { return TOOL[t] || t; }
