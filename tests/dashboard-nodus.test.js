@@ -39,6 +39,23 @@ test('the catalogue follows the Nodus adaptation the library uses', t => {
   assert.match(s.document(named('prompt-only').id, catalog.generation).text, /Adapted copy first line/);
 });
 
+test('a skill left out for needing the Nodus app is not the winner of a same-name clash', t => {
+  const f = fixture(t);
+  nodusSkill(f.source, 'needs-app', { name: 'needs-app', description: 'Needs the app.', capabilities: ['nodus:legal'], tools: [] });
+  fs.mkdirSync(path.join(f.vault, 'needs-app'));
+  fs.writeFileSync(path.join(f.vault, 'needs-app', 'SKILL.md'), '---\nname: needs-app\ndescription: the vault copy\n---\n# needs-app\n');
+  // Source order puts the Nodus copy first, so without the adaptation it would win the clash.
+  fs.writeFileSync(path.join(f.homedir, '.agentforge', 'config.json'), JSON.stringify({ vaultRoot: f.vault, sourcePriority: ['frontend-lab', 'vault'] }));
+  const catalog = new ReadService(f.options).refresh();
+  const sourceId = catalog.sources.find(x => x.kind !== 'primary').id;
+  const nodus = catalog.skills.find(x => x.name === 'needs-app' && x.sourceId === sourceId);
+  assert.ok(nodus, 'the Nodus copy was still found in its source');
+  assert.ok(!catalog.winnerIds.includes(nodus.id));
+  assert.ok(!catalog.collisions.some(c => c.winnerId === nodus.id), 'it is not a collision winner');
+  assert.deepEqual(catalog.collisions.filter(c => c.name === 'needs-app'), [], 'the library holds no skill of that name, so there is nothing to decide');
+  assert.deepEqual(catalog.notAdapted, [{ name: 'needs-app', sourceId, needs: ['nodus:legal'] }]);
+});
+
 test('a catalogue with no merge has no skills left out', t => {
   const f = fixture(t);
   fs.rmSync(f.source, { recursive: true, force: true });   // the attached source is now missing

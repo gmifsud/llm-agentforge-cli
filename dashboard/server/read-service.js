@@ -339,6 +339,8 @@ class ReadService {
         const found = clash.candidates.map(c => ({ c, skill: skillFor(c) })).filter(x => x.skill);
         const winner = found.find(x => x.c.winner);
         if (!winner || found.length < 2) continue;
+        // The winner was left out of the library (it needs the Nodus app), so the library holds nothing of this name to decide.
+        if (!winnerIds.includes(winner.skill.id)) continue;
         for (const x of found) x.skill.digest = x.c.digest;
         const others = found.filter(x => x !== winner);
         const prefKey = Object.keys(preferences).find(k => nameKey(k) === nameKey(clash.name));
