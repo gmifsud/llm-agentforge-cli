@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -201,6 +201,16 @@ export class Library {
   explainError = signal<string | null>(null);
   private explanation = signal<{ skillId: string; projectId: string; target: string; result: Explanation } | null>(null);
   private explainRun = 0;
+  private explainSeen = this.explainProject()?.id ?? '';
+  /** Another project drops the current verdict and error and ignores any request still on its way. */
+  private forgetOnProjectChange = effect(() => {
+    const id = this.explainProject()?.id ?? '';
+    untracked(() => {
+      if (id === this.explainSeen) return;
+      this.explainSeen = id;
+      this.explainRun++; this.explaining.set(false); this.explainError.set(null); this.explanation.set(null);
+    });
+  });
   /** Shown only for the skill, project and agent it was asked about. */
   explained = computed(() => {
     const e = this.explanation();
@@ -223,7 +233,7 @@ export class Library {
       const result = await this.s.explain(project.id, target, skill.name);
       if (run === this.explainRun && skill.id === this.s.skillId() && project.id === this.explainProject()?.id && target === this.explainAgent()) this.explanation.set({ skillId: skill.id, projectId: project.id, target, result });
     } catch (e: any) {
-      if (run === this.explainRun) this.explainError.set(e?.error?.error?.message || 'The dashboard server is not responding. Check it is still running, then refresh.');
+      if (run === this.explainRun && project.id === this.explainProject()?.id) this.explainError.set(e?.error?.error?.message || 'The dashboard server is not responding. Check it is still running, then refresh.');
     } finally { if (run === this.explainRun) this.explaining.set(false); }
   }
   plannedAside(sh: Shadow) { return this.s.pendingFor('skill.setaside', a => a['tool'] === sh.tool && a['name'] === sh.name).length > 0; }

@@ -93,7 +93,7 @@ Every skill found in every source, searchable and filterable by source. Switch b
 
 **Nodus skills.** A skill written in the Nodus layout that the library can use is marked in its details: "Adapted from the Nodus layout. The source was not edited." Until the copy has been built, it adds "The copy appears after the library is rebuilt." A rebuild on the command line, or from the review sheet, writes the copies. Under the table, "Left out, because only the Nodus app can run them:" lists each skill that needs the Nodus app, as `name (needs a, b)` in name order.
 
-**Why this skill.** With a project open (`/library?project=<id>`, or the only project in the session) and one agent chosen, *Why this skill* asks the same question as `agentforge explain` and lists each of its seven steps with its status, under the verdict. It only reads; nothing is changed by asking.
+**Why this skill.** Open a project in Fleet and choose *Explain a skill* (`/library?project=<id>`; the only project in the session is used without it), then pick an agent and *Why this skill*. It asks the same question as `agentforge explain` and lists each step with its status, under the verdict, and it only reads.
 
 A step that can be mended offers *Rebuild the library* only when the fix is `agentforge repo sync --no-fetch`, which queues the usual rebuild for review. Any other fix is shown as the command to run yourself, with no button.
 

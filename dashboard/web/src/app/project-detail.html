@@ -110,6 +110,7 @@
   <div class="actions">
     <button type="button" class="quiet" (click)="openWire()" [disabled]="s.applying()">Wire agents</button>
     <a class="button quiet" routerLink="/map" [queryParams]="{ project: report().project.id }">Show wiring</a>
+    <a class="button quiet" routerLink="/library" [queryParams]="{ project: report().project.id }">Explain a skill</a>
     @if (report().project.origin === 'saved') {
       <button type="button" class="quiet" (click)="s.forgetProject(report().project.id)" [disabled]="s.applying()">Remove from list</button>
     }
