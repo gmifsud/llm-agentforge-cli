@@ -36,6 +36,32 @@
         <p class="fine">{{ hint() }}. Or tick skills in the list. A rule that selects nothing is not saved.</p>
       </form>
 
+      <section class="module" aria-label="Suggest a set">
+        <div class="pane-head"><h3>Suggest a set</h3>
+          <button type="button" class="quiet tiny" (click)="toggleSuggest()" [attr.aria-expanded]="suggestOpen()">{{ suggestOpen() ? 'Hide' : 'Suggest a set' }}</button></div>
+        @if (suggestOpen()) {
+          <p class="fine">Choose the categories you want and the rules are filled in for you, fitted to the listing budget. This only fills the editor; nothing is saved until you use Save set.</p>
+          @if (suggestError()) { <p class="fine problem">{{ suggestError() }}</p> }
+          @if (suggestion(); as sg) {
+            <table class="skills">
+              <tbody>
+                @for (g of sg.groups; track g.name) {
+                  <tr>
+                    <td><input type="checkbox" [attr.aria-label]="'Prefer ' + g.name" [checked]="preferred().includes(g.name)" (change)="chooseCategory(g.name, $any($event.target).checked)"></td>
+                    <td>{{ g.name }}</td>
+                    <td class="fine">{{ g.skills }} {{ g.skills === 1 ? 'skill' : 'skills' }}, {{ g.chars }} characters</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+            @if (sg.proposal; as p) {
+              @if (p.cut.length) { <p class="fine"><b>Left out to fit:</b> {{ p.cut.join(', ') }}</p> }
+              @if (p.skippedCategories.length) { <p class="fine"><b>Did not fit:</b> {{ p.skippedCategories.join(', ') }}</p> }
+            }
+          } @else if (suggestBusy()) { <p class="fine">Reading the library.</p> }
+        }
+      </section>
+
       <section class="module" aria-label="Rules">
         <h3>Rules</h3>
         @if (!rules().length) { <p class="fine">No rules yet.</p> }

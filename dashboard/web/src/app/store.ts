@@ -2,8 +2,8 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { savedChangesPreference, saveChangesPreference } from './changes-presentation';
-import type { Catalog, Context, SetRule, SkillDocument, Change, ChangeKind, ChangePreview, ChangeResult, ApplyResponse, Source, Suggestion, SuggestResponse, TargetReport, Skill, Collision, KeptIssue, SkillComparison, WorktreeReport, Explanation } from '../../../contracts';
-export type { Catalog, Context, Skill, KeptIssue, SetRule, SetInfo, Shadow, SetAsideItem, Adoptable, Source, ProjectReport, TargetReport, Change, ChangePreview, ChangeResult, Feeds, Collision, SkillComparison, Suggestion, DiffHunk, LintFinding, WorktreeReport, Explanation, ExplainStep } from '../../../contracts';
+import type { Catalog, Context, SetRule, SkillDocument, Change, ChangeKind, ChangePreview, ChangeResult, ApplyResponse, Source, Suggestion, SuggestResponse, TargetReport, Skill, Collision, KeptIssue, SkillComparison, WorktreeReport, Explanation, SetSuggestion } from '../../../contracts';
+export type { Catalog, Context, Skill, KeptIssue, SetRule, SetInfo, Shadow, SetAsideItem, Adoptable, Source, ProjectReport, TargetReport, Change, ChangePreview, ChangeResult, Feeds, Collision, SkillComparison, Suggestion, DiffHunk, LintFinding, WorktreeReport, Explanation, ExplainStep, SetSuggestion } from '../../../contracts';
 
 export const PAGE_SIZE = 50;
 const API = '/api/v1';
@@ -329,6 +329,11 @@ export class Store {
   /** Why a skill does or does not reach one agent in a project. Asked for on demand; nothing is written. */
   explain(projectId: string, target: string, skill: string) {
     return this.get<Explanation>(`/projects/${projectId}/explain?target=${encodeURIComponent(target)}&skill=${encodeURIComponent(skill)}`);
+  }
+  /** A starter set from the categories preferred, or just the categories when none are. A read: nothing is written. The name is left out so the server's default stands. */
+  suggestSet(prefer: string[]) {
+    const query = prefer.map(p => `prefer=${encodeURIComponent(p)}`).join('&');
+    return this.get<SetSuggestion>(`/set-suggest${query ? '?' + query : ''}`);
   }
   private post<T>(path: string, body: unknown) { return firstValueFrom(this.http.post<T>(API + path, body, { headers: WRITE })); }
 

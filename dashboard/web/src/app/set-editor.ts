@@ -2,7 +2,8 @@ import { Component, computed, effect, inject, signal, untracked } from '@angular
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { map } from 'rxjs';
-import { Store, type SetRule } from './store';
+import { Store, type SetRule, type SetSuggestion } from './store';
+import { applyProposal } from './suggest-set';
 import { RULE_KINDS, fitBudget, libraryEntries, resolveRules, ruleMatches, ruleText, type LibraryEntry } from './set-rules';
 import { DEFAULT_BUDGET_CHARS } from './sets';
 
@@ -124,6 +125,40 @@ export class SetEditor {
       if (included(next)) next.push({ type: 'skill', value: name, exclude: true });
     }
     this.rules.set(next);
+  }
+
+  // ─── suggesting a set ──────────────────────────────────────────────────────
+  suggestOpen = signal(false);
+  suggestion = signal<SetSuggestion | null>(null);
+  preferred = signal<string[]>([]);
+  suggestBusy = signal(false);
+  suggestError = signal('');
+  private suggestRequest = 0;
+
+  toggleSuggest() {
+    const open = !this.suggestOpen();
+    this.suggestOpen.set(open);
+    if (open && !this.suggestion()) void this.suggest();
+  }
+
+  chooseCategory(name: string, on: boolean) {
+    this.preferred.update(list => on ? (list.includes(name) ? list : [...list, name]) : list.filter(x => x !== name));
+    void this.suggest();
+  }
+
+  /** Asks for a suggestion and, when it proposes rules, puts them in the editor. A read: it never saves. */
+  private async suggest() {
+    const request = ++this.suggestRequest;
+    this.suggestBusy.set(true); this.suggestError.set('');
+    try {
+      const result = await this.s.suggestSet(this.preferred());
+      if (request !== this.suggestRequest) return;
+      this.suggestion.set(result);
+      const rules = applyProposal(result.proposal);
+      if (rules) this.rules.set(rules.map(r => ({ ...r })));
+    } catch {
+      if (request === this.suggestRequest) this.suggestError.set('The suggestion could not be read. Check the dashboard is still running, then try again.');
+    } finally { if (request === this.suggestRequest) this.suggestBusy.set(false); }
   }
 
   save() {
