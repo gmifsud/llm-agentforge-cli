@@ -102,7 +102,14 @@ function materializeKept(keptDir, kept) {
     throw err;
   }
 
-  if (current.kind === 'directory') fs.renameSync(keptDir, old);
+  // A locked live folder (EBUSY/EPERM on Windows) fails here; nothing has moved yet, so only staging needs removing.
+  if (current.kind === 'directory') {
+    try { fs.renameSync(keptDir, old); }
+    catch (err) {
+      fs.rmSync(staging, { recursive: true, force: true });
+      throw err;
+    }
+  }
   try {
     fs.renameSync(staging, keptDir);
   } catch (err) {

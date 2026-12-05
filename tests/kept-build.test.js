@@ -186,3 +186,19 @@ test('a previous kept folder that cannot be removed after the swap does not fail
   assert.ok(fs.existsSync(path.join(f.paths.agentforgeDir, 'lock.json')), 'the build was recorded');
   fs.rmSync(old, { recursive: true, force: true });
 });
+
+test('a live kept folder that cannot be moved aside fails the build without leaving the staging folder behind', (t) => {
+  const f = keptFixture(t);
+  f.build();
+  const renameSync = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === f.paths.keptDir) throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+    return renameSync(from, to);
+  });
+  fs.writeFileSync(path.join(f.original, 'notes.txt'), 'changed\n');
+  assert.throws(() => f.build(), /EBUSY/);
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(`${f.paths.keptDir}.staging-${process.pid}`), false, 'no staging copy is left behind');
+  assert.equal(fs.existsSync(`${f.paths.keptDir}.old-${process.pid}`), false, 'nothing was moved aside');
+  assert.equal(fs.readFileSync(path.join(f.copy, 'notes.txt'), 'utf8'), 'extra file\n', 'the previous copies are untouched');
+});
