@@ -289,6 +289,46 @@ describe('client state', () => {
     for (let n = 0; n < 8; n++) { for (const req of http.match('/api/v1/changes/preview')) req.flush(ok('x')); await Promise.resolve(); await Promise.resolve(); }
   });
 
+  describe('home folder and tidy', () => {
+    const forbidden = ['noPreserve', 'force', 'includeEdited', 'plan', 'path'];
+    const queuedChange = () => { expect(store.tray().length).toBe(1); return store.tray()[0].change; };
+    const settle = async () => { for (let n = 0; n < 4; n++) { for (const req of http.match('/api/v1/changes/preview')) req.flush(ok('x')); await Promise.resolve(); await Promise.resolve(); } };
+
+    it('linkUser queues one user.link with the agent and the set, and nothing else', async () => {
+      store.catalog.set(catalog);
+      store.linkUser('codex', 'core');
+      expect(queuedChange()).toEqual({ kind: 'user.link', args: { target: 'codex', set: 'core' } });
+      for (const key of forbidden) expect(Object.keys(queuedChange().args!)).not.toContain(key);
+      await settle();
+    });
+
+    it('linkUser with no set sends set: null, so the whole library is asked for and the preview warns', async () => {
+      store.catalog.set(catalog);
+      store.linkUser('codex', null);
+      expect(queuedChange()).toEqual({ kind: 'user.link', args: { target: 'codex', set: null } });
+      await settle();
+    });
+
+    it('tidy queues one tidy.apply with the project and the agent, and nothing else', async () => {
+      store.catalog.set(catalog);
+      store.tidy('p1', 'codex');
+      expect(queuedChange()).toEqual({ kind: 'tidy.apply', args: { projectId: 'p1', target: 'codex' } });
+      for (const key of forbidden) expect(Object.keys(queuedChange().args!)).not.toContain(key);
+      await settle();
+    });
+
+    it('undoTidy queues one tidy.undo for the last tidy unless an id is given', async () => {
+      store.catalog.set(catalog);
+      store.undoTidy();
+      expect(queuedChange()).toEqual({ kind: 'tidy.undo', args: { id: 'last' } });
+      for (const key of forbidden) expect(Object.keys(queuedChange().args!)).not.toContain(key);
+      await settle();
+      store.discard(); store.undoTidy('2026-01-01');
+      expect(queuedChange()).toEqual({ kind: 'tidy.undo', args: { id: '2026-01-01' } });
+      await settle();
+    });
+  });
+
   it('a comparison answer for an earlier request is ignored', async () => {
     store.catalog.set(clashCatalog());
     const first = store.compare('tdd-a', 'tdd-v');

@@ -158,6 +158,9 @@ Nothing you click writes to disk directly. Each action adds one or more steps to
 | Set aside | Moves your personal skill whole to `~/.agentforge/set-aside/<tool>/<name>`, with a record beside it | Delete or copy it, move it to another drive, or touch any other personal skill |
 | Restore | Moves a set-aside skill back to the place worked out from the tool and name | Overwrite what is there now, or follow the path in the record |
 | Adopt | Copies the library's missing skills into your own skills folder and records which it added | Move, replace or delete anything of yours, or add your skills folder to `.gitignore` |
+| Wire my home folder (`user.link`) | Links one agent's skills folder in your home folder to the library, or to one set. With no set the preview warns that the agent reads the whole library in every project | Replace the home folder, or write `.gitignore` there |
+| Tidy this agent's other worktrees (`tidy.apply`) | Unlinks that agent's skills links in the repository's other worktrees and moves their unedited skills aside, once the home folder serves them, recording what it did | Delete anything, or move a skill you have edited |
+| Undo last tidy (`tidy.undo`) | Puts back the links and moved skills the last tidy (or the tidy you name) recorded | Restore through a folder that is now a link |
 
 The dashboard wires projects to the **library**, never directly to your vault, so attached sources and your collision choices always reach your agents. Use the command line if you deliberately want a vault-only link.
 

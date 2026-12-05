@@ -48,6 +48,12 @@ export class ProjectDetail {
   wireTargets = signal<Set<string>>(new Set());
   wireDocs = signal(true);
   wireCopy = signal(false);
+  /** Also wire the home folder of the one agent chosen. Only offered for a single agent; it then queues `user.link` in place of `project.wire`. */
+  wireHome = signal(false);
+  /** The set the home folder will read; empty is the whole library, which the preview warns about. */
+  wireHomeSet = signal('');
+  /** The single agent the home-folder box applies to, or null when none or several are chosen. */
+  homeTarget = computed(() => this.wireTargets().size === 1 ? [...this.wireTargets()][0] : null);
 
   // What an agent reads: the whole library, or one set. The choice is local until Review queues the change.
   choosing = signal('');
@@ -127,20 +133,29 @@ export class ProjectDetail {
   plannedFor(target: string) {
     return this.s.pendingFor('project.wire', a => a['projectId'] === this.id() && Array.isArray(a['targets']) && (a['targets'] as string[]).includes(target)).length > 0;
   }
+  /** Tidy is offered for a wired agent when the repository has other worktrees to tidy. */
+  canTidy(t: TargetReport) { return this.working(t) && !this.plannedFor(t.id) && (this.worktrees()?.total ?? 0) > 1; }
+  plannedTidy(target: string) { return this.s.pendingFor('tidy.apply', a => a['projectId'] === this.id() && a['target'] === target).length > 0; }
   plannedVerify(target: string) { return this.s.pendingFor('project.verify', a => a['projectId'] === this.id() && a['target'] === target).length > 0; }
 
   openWire() {
     const keep = this.report().targets.filter(t => this.working(t)).map(t => t.id);
     this.wireTargets.set(new Set(keep.length ? keep : ['claude']));
-    this.wireDocs.set(true); this.wireCopy.set(false);
+    this.wireDocs.set(true); this.wireCopy.set(false); this.wireHome.set(false); this.wireHomeSet.set('');
     this.wiring.set(true);
   }
-  toggleTarget(id: string, on: boolean) { const next = new Set(this.wireTargets()); if (on) next.add(id); else next.delete(id); this.wireTargets.set(next); }
+  toggleTarget(id: string, on: boolean) {
+    const next = new Set(this.wireTargets()); if (on) next.add(id); else next.delete(id);
+    this.wireTargets.set(next);
+    if (next.size !== 1) this.wireHome.set(false);
+  }
   submitWire(event: Event) {
     event.preventDefault();
     if (this.s.changesLocked()) return;
     const targets = this.agentIds.filter(id => this.wireTargets().has(id)); if (!targets.length) return;
-    this.s.wire(this.id(), targets, { writeDocs: this.wireDocs(), link: this.wireCopy() ? 'copy' : 'auto' });
+    const home = this.homeTarget();
+    if (this.wireHome() && home) this.s.linkUser(home, this.wireHomeSet() || null);
+    else this.s.wire(this.id(), targets, { writeDocs: this.wireDocs(), link: this.wireCopy() ? 'copy' : 'auto' });
     this.wiring.set(false);
   }
 }

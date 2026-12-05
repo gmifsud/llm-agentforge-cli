@@ -14,7 +14,7 @@ function message(error: any): string { return error?.error?.error?.message || 'T
 /** Pipeline order: sources change first, then the library, then projects. */
 const STAGE: Record<ChangeKind, number> = {
   'source.attach': 0, 'source.detach': 0, 'library.prefer': 0, 'library.keep': 0, 'library.unkeep': 0, 'library.rekeep': 0, 'library.order': 0, 'source.fetch': 1,
-  'library.rebuild': 2, 'set.save': 2, 'set.remove': 3, 'project.add': 3, 'project.forget': 3, 'skill.setaside': 3, 'skill.restore': 3, 'project.wire': 4, 'project.adopt': 4, 'project.verify': 5,
+  'library.rebuild': 2, 'set.save': 2, 'set.remove': 3, 'project.add': 3, 'project.forget': 3, 'skill.setaside': 3, 'skill.restore': 3, 'project.wire': 4, 'project.adopt': 4, 'user.link': 4, 'project.verify': 5, 'tidy.apply': 5, 'tidy.undo': 5,
 };
 
 /** Steps that stand alone, as on the server: a fetch or a check that cannot be made does not cancel the others. */
@@ -400,7 +400,7 @@ export class Store {
     return items.map((item, i) => {
       const before = items.slice(0, i);
       const deferred = item.change.kind === 'library.rebuild' ? before.length > 0
-        : item.change.kind === 'project.wire' ? before.some(b => ['library.rebuild', 'set.save'].includes(b.change.kind))
+        : item.change.kind === 'project.wire' || item.change.kind === 'user.link' ? before.some(b => ['library.rebuild', 'set.save'].includes(b.change.kind))
         : item.change.kind === 'source.fetch' ? before.some(b => b.change.kind === 'source.attach')
         : item.change.kind === 'project.adopt' ? before.some(b => b.change.kind === 'library.rebuild')
         : item.change.kind === 'project.verify' ? before.some(b => ['project.wire', 'library.rebuild'].includes(b.change.kind))
@@ -543,6 +543,15 @@ export class Store {
     if (!set) { this.wire(projectId, [id], { writeDocs: false, repoint: true }); return; }
     this.queue({ kind: 'project.wire', args: { projectId, targets: [id], writeDocs: false, link: 'auto', repoint: true, set } });
   }
+  /**
+   * Wire one agent's home skills folder (for every project that agent opens). set null means the whole library; the preview carries the
+   * warning for that, so it is not worded here. Carries nothing else: the server never replaces the home folder or writes .gitignore there.
+   */
+  linkUser(target: string, set: string | null) { this.queue({ kind: 'user.link', args: { target, set } }); }
+  /** Tidy one wired agent's skills folders in the project's other worktrees. Never deletes or moves an edited skill; the server plans it again when applied. */
+  tidy(projectId: string, target: string) { this.queue({ kind: 'tidy.apply', args: { projectId, target } }); }
+  /** Undo a tidy: the last one, or the one with this id. */
+  undoTidy(id = 'last') { this.queue({ kind: 'tidy.undo', args: { id } }); }
   /** Move a personal skill that hides a library one out of the way. Nothing is deleted. */
   setAside(tool: string, name: string) { this.queue({ kind: 'skill.setaside', args: { tool, name } }); }
   /** Put a set-aside skill back where it came from. */
