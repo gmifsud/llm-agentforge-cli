@@ -398,3 +398,22 @@ test('repo sync warns about a previous kept folder it could not remove, and stil
   assert.ok((sync.err + sync.out).includes(old));
   fs.rmSync(old, { recursive: true, force: true });
 });
+
+test('repo sync warns about a folder an earlier build left that agentforge cannot remove, and still succeeds', (t) => {
+  const root = tempRoot(t);
+  const home = path.join(root, 'home'); fs.mkdirSync(path.join(home, '.agentforge'), { recursive: true });
+  const vault = makeVault(root, 'vault', ['tdd']);
+  const ext = makeVault(root, 'ext', ['tdd']);
+  const env = { AGENTFORGE_VAULT_ROOT: vault };
+  assert.equal(cli(['repo', 'add', ext, '--name', 'ext'], { home, env }).code, 0);
+  const { digestSkill } = require('../src/discovery/skill-digest');
+  const rule = { name: 'tdd-ext', from: { skill: 'tdd', source: 'ext' }, description: 'The ext copy.', digest: digestSkill(path.join(ext, 'tdd')).digest, keptAt: 'now' };
+  fs.writeFileSync(path.join(home, '.agentforge', 'config.json'), JSON.stringify({ kept: [rule] }));
+  // No process can have this id: above Linux's pid_max limit, and odd where Windows ids are multiples of 4.
+  const stale = path.join(home, '.agentforge', 'kept.staging-4194305');
+  fs.mkdirSync(path.join(stale, 'half-copied'), { recursive: true });
+  const sync = cli(['repo', 'sync', '--no-fetch'], { home, env });
+  assert.equal(sync.code, 0, sync.err);
+  assert.ok((sync.err + sync.out).includes(`an earlier build left ${stale}`), sync.err + sync.out);
+  assert.ok(fs.existsSync(path.join(stale, 'half-copied')), 'a folder agentforge cannot prove it made is not removed');
+});

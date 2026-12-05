@@ -260,3 +260,20 @@ test('a rebuild that cannot remove the previous kept copies still applies, and s
   assert.ok(r.lines.some(l => l.tone === 'warn' && l.text.includes(old)), JSON.stringify(r.lines));
   fs.rmSync(old, { recursive: true, force: true });
 });
+
+test('a rebuild removes a previous kept folder an earlier run left, and names one it cannot remove', t => {
+  const f = fixture(t);
+  const svc = new WriteService(f.options);
+  apply(svc, keep(), { kind: 'library.rebuild' });
+  const agentforge = path.join(f.homedir, '.agentforge');
+  // No process can have these ids: above Linux's pid_max limit, and odd where Windows ids are multiples of 4.
+  const ours = path.join(agentforge, 'kept.old-4194305');
+  fs.cpSync(path.join(agentforge, 'kept'), ours, { recursive: true });
+  const unknown = path.join(agentforge, 'kept.staging-4194307');
+  fs.mkdirSync(path.join(unknown, 'half-copied'), { recursive: true });
+  const [r] = apply(svc, { kind: 'library.rebuild' });
+  assert.equal(r.status, 'applied', r.message);
+  assert.equal(fs.existsSync(ours), false, 'the earlier run\'s previous folder is gone');
+  assert.ok(r.lines.some(l => l.tone === 'warn' && l.text.includes(unknown)), JSON.stringify(r.lines));
+  assert.ok(!r.lines.some(l => l.text.includes(ours)));
+});

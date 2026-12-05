@@ -32,6 +32,38 @@ function assertOurs(dir, current) {
   }
 }
 
+/** True while a process with this id exists. EPERM means it exists but belongs to someone else. */
+function processRunning(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+/**
+ * Remove the .old-<pid> and .staging-<pid> folders earlier runs left beside `keptDir`. Each CLI run has a new pid,
+ * so it would never find them by its own name. A folder is removed only when its process has gone (or is this one,
+ * which builds one thing at a time) and assertOurs accepts it. Returns the leftovers of other runs that stay.
+ */
+function sweepLeftovers(keptDir, isRunning) {
+  const parent = path.dirname(keptDir);
+  const pattern = new RegExp(`^${path.basename(keptDir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(?:old|staging)-(\\d+)$`);
+  const stale = [];
+  for (const entry of fs.readdirSync(parent)) {
+    const match = pattern.exec(entry);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (pid !== process.pid && isRunning(pid)) continue;
+    const dir = path.join(parent, entry);
+    const found = inspectDestination(dir);
+    let ours = found.kind === 'directory';
+    if (ours) { try { assertOurs(dir, found); } catch { ours = false; } }
+    if (ours) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); continue; } catch { /* still in use: reported below */ }
+    }
+    // This process's own names are checked again by the caller, which refuses rather than build over them.
+    if (pid !== process.pid) stale.push(dir);
+  }
+  return stale;
+}
+
 /** True when `target` resolves to a place inside `root` (both real paths). Unresolvable targets are outside. */
 function resolvesInside(target, root) {
   let real;
@@ -68,25 +100,25 @@ function copyOriginal({ name, originalPath: from, description }, to, droppedLink
  * Refuses (KEPT_SHAPE) rather than touch anything agentforge did not make.
  * Returns { built: names, droppedLinks: [{ name, path }], leftover? }: `leftover` is the previous folder when it could
  * not be removed after a successful swap. The new copies are live by then, so that never fails the build.
+ * `stale` lists folders earlier runs left behind that the sweep could not remove; they never fail the build either.
  */
-function materializeKept(keptDir, kept) {
+function materializeKept(keptDir, kept, { isRunning = processRunning } = {}) {
   const parent = path.dirname(keptDir);
   fs.mkdirSync(parent, { recursive: true });
   const staging = `${keptDir}.staging-${process.pid}`;
   const old = `${keptDir}.old-${process.pid}`;
 
+  const stale = sweepLeftovers(keptDir, isRunning);
+  // The sweep removes this process's own leftovers when agentforge made them; anything still here is not ours to replace.
   if (inspectDestination(old).kind !== 'missing') {
-    throw refused('KEPT_BACKUP', `${old} already exists. Recover or move this previous folder before rebuilding; it will not be overwritten.`);
+    throw refused('KEPT_BACKUP', `${old} already exists and agentforge did not make it, or it is in use. Recover or move this previous folder before rebuilding; it will not be overwritten.`);
   }
   const current = inspectDestination(keptDir);
   assertOurs(keptDir, current);
-
-  // A staging folder left by a crashed run of this process id is ours only if it carries the marker.
-  const leftover = inspectDestination(staging);
-  if (leftover.kind !== 'missing') {
-    if (leftover.kind !== 'directory' || readMarker(staging) === null) throw refused('KEPT_SHAPE', `${staging} already exists and is not a staging folder agentforge made; move it out by hand.`);
-    fs.rmSync(staging, { recursive: true, force: true });
+  if (inspectDestination(staging).kind !== 'missing') {
+    throw refused('KEPT_SHAPE', `${staging} already exists and agentforge did not make it, or it is in use; move it out by hand.`);
   }
+  const extra = stale.length ? { stale } : {};
 
   const droppedLinks = [];
   const built = [];
@@ -124,9 +156,9 @@ function materializeKept(keptDir, kept) {
   }
   if (current.kind === 'directory') {
     try { fs.rmSync(old, { recursive: true, force: true }); }
-    catch { return { built, droppedLinks, leftover: old }; }
+    catch { return { built, droppedLinks, leftover: old, ...extra }; }
   }
-  return { built, droppedLinks };
+  return { built, droppedLinks, ...extra };
 }
 
 module.exports = { materializeKept, KEPT_MARKER: MARKER };

@@ -468,6 +468,7 @@ class WriteService {
         const res = syncView({ paths: this.paths, env: this.env, cliVault: this.vault, fetch: false, git: this.git });
         const out = [{ tone: 'add', text: `Library rebuilt with ${plural(res.linked, 'skill')}` }];
         if (res.kept.leftover) out.push({ tone: 'warn', text: `The previous kept copies at ${res.kept.leftover} could not be removed. Delete that folder before the next rebuild.` });
+        for (const dir of [...(res.kept.stale || []), ...(res.adapted.stale || [])]) out.push({ tone: 'warn', text: `An earlier build left ${dir}, which could not be removed. Check it and delete it by hand.` });
         return { lines: out };
       } };
   }
