@@ -95,7 +95,7 @@ export interface SuggestGroup { name: string; skills: number; chars: number }
 export interface SetProposal {
   rules: SuggestedRule[]; skills: number; chars: number; fits: boolean; cut: string[]; skippedCategories: string[]; command: string[] | null;
 }
-/** The read behind GET /api/v1/sets/suggest?name=&prefer=. proposal is null unless categories were preferred. Nothing is written. */
+/** The read behind GET /api/v1/set-suggest?name=&prefer=. proposal is null unless categories were preferred. Nothing is written. */
 export interface SetSuggestion { budgetChars: number; groups: SuggestGroup[]; unknown: string[]; proposal: SetProposal | null }
 /** added: new in the library. removed: gone. changed: the content differs. moved: the same content, from another source. */
 export interface LockChanges { builtAt: string; first: boolean; added: string[]; removed: string[]; changed: string[]; moved: string[] }

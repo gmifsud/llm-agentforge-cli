@@ -63,7 +63,7 @@ test('the set-suggest route answers a read, defaults the name to starter and rej
   const app = await createDashboard({ options: f.options, assetRoot });
   t.after(() => app.close());
   const get = route => fetch(app.url + route, { headers: { [API_HEADER]: API_HEADER_VALUE } });
-  const base = '/api/v1/sets/suggest';
+  const base = '/api/v1/set-suggest';
   const before = contentSnapshot(f.root);
 
   const plain = await get(base);
@@ -76,6 +76,10 @@ test('the set-suggest route answers a read, defaults the name to starter and rej
 
   const custom = await (await get(`${base}?name=core&prefer=data`)).json();
   assert.deepEqual(custom.proposal.command.slice(0, 3), ['set', 'create', 'core']);
+
+  // A name that is present but empty is not the same as an absent one: it is not replaced with starter.
+  const empty = await (await get(`${base}?name=&prefer=data`)).json();
+  assert.deepEqual(empty.proposal.command.slice(0, 3), ['set', 'create', '']);
 
   assert.equal((await get(`${base}?budgetChars=10`)).status, 400);
   assert.equal((await get(`${base}?name=core&generation=x`)).status, 400);

@@ -68,9 +68,9 @@ async function createDashboard({ options, assetRoot = path.resolve(__dirname, '.
         let operation, args = [];
         if (decoded === `${API}/context`) operation = 'context';
         else if (decoded === `${API}/catalog`) operation = 'catalog';
-        else if (decoded === `${API}/sets/suggest`) {
+        else if (decoded === `${API}/set-suggest`) {
           operation = 'suggestSet';
-          args = [{ name: url.searchParams.get('name') || DEFAULT_SET_NAME, preferred: preferList(url.searchParams.getAll('prefer')) }];
+          args = [{ name: url.searchParams.has('name') ? url.searchParams.get('name') : DEFAULT_SET_NAME, preferred: preferList(url.searchParams.getAll('prefer')) }];
         } else {
           const doc = decoded.match(/^\/api\/v1\/skills\/([a-f0-9]{64})\/document$/);
           const project = decoded.match(/^\/api\/v1\/projects\/([a-f0-9]{64})$/);
