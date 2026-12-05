@@ -73,7 +73,16 @@ for a platform, tool, or limitation, add a one-line bullet here.
 Keep each bullet under 15 words. No explanations. Only add things that will save time in future sessions.
 Review weekly — prune anything stale.
 -->
-- _(empty — populate as patterns emerge)_
+- Per-selection UI state: reset on project/agent/set change; serialise its reads.
+- Previews diff library with vs without the change; count pending items in budgets.
+- Round-trip saved text as agents read it back (folded whitespace, CRLF).
+- Dashboard reads core results (Nodus, winners, doctor); never re-derives them.
+- Offer a button only when the core reports an applicable action.
+- Windows: keep per-line CRLF; no empty args via `.ps1` shims; renames can EBUSY.
+- Temp folders keyed by pid are invisible to the next CLI run; sweep by pattern.
+- Track Angular list rows by their own key, never a display name.
+- Dashboard features touch contracts.d.ts, read/write services, store.ts and store.spec.ts together.
+- Every fix ships with a test. Never paste chat output as a commit message.
 
 ## 9. Decisions Log
 <!-- Stable architectural decisions. One line each. Link to ADR if it deserves more. -->
