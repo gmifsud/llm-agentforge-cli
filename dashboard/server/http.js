@@ -5,7 +5,8 @@ const path = require('node:path');
 const { Reader } = require('./reader');
 const { contained } = require('./read-service');
 const { SuggestPool, suggestTimeoutMs } = require('./suggest-service');
-const { API, API_HEADER, API_HEADER_VALUE, WRITE_HEADER, WRITE_ROUTES, SUGGEST_ROUTE, HOST, ERROR, LIMITS, ReadError, errorDto, allowedQuery } = require('./constants');
+const { API, API_HEADER, API_HEADER_VALUE, WRITE_HEADER, WRITE_ROUTES, SUGGEST_ROUTE, HOST, DEFAULT_SET_NAME, ERROR, LIMITS, ReadError, errorDto, allowedQuery } = require('./constants');
+const { preferList } = require('./suggest-query');
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ico': 'image/x-icon', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 const CLIENT_ROUTES = new Set(['/', '/library', '/map', '/fleet', '/sets']);
@@ -67,7 +68,10 @@ async function createDashboard({ options, assetRoot = path.resolve(__dirname, '.
         let operation, args = [];
         if (decoded === `${API}/context`) operation = 'context';
         else if (decoded === `${API}/catalog`) operation = 'catalog';
-        else {
+        else if (decoded === `${API}/sets/suggest`) {
+          operation = 'suggestSet';
+          args = [{ name: url.searchParams.get('name') || DEFAULT_SET_NAME, preferred: preferList(url.searchParams.getAll('prefer')) }];
+        } else {
           const doc = decoded.match(/^\/api\/v1\/skills\/([a-f0-9]{64})\/document$/);
           const project = decoded.match(/^\/api\/v1\/projects\/([a-f0-9]{64})$/);
           const worktrees = decoded.match(/^\/api\/v1\/projects\/([a-f0-9]{64})\/worktrees$/);

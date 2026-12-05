@@ -14,6 +14,7 @@ parentPort.on('message', ({ operation, args = [] }) => {
       case 'project': data = service.project(...args); break;
       case 'worktrees': data = service.worktrees(...args); break;
       case 'explain': data = service.explain(...args); break;
+      case 'suggestSet': data = service.suggestSetFor(...args); break;
       default: throw new ReadError(ERROR.INVALID, 'Unknown read operation.', 400);
     }
     parentPort.postMessage({ data });

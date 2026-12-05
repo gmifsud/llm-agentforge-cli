@@ -87,6 +87,16 @@ export interface Explanation {
   skill: string; target: string; projectRoot: string; folder: string; wiring: { kind: string; mark: string };
   steps: ExplainStep[]; reaches: boolean; lostAt: ExplainStepId | null; degraded: boolean; verdict: string;
 }
+/** A rule a suggested set would store, as `set create` takes it. */
+export interface SuggestedRule { type: 'skill' | 'name' | 'source' | 'category'; value: string; exclude?: boolean }
+/** One category in the library: how many skills, and the description characters they cost against the listing budget. */
+export interface SuggestGroup { name: string; skills: number; chars: number }
+/** What preferring categories would give. command is the argv after "agentforge" for `set create`, or null for an empty set; the editor shows it and never runs it. */
+export interface SetProposal {
+  rules: SuggestedRule[]; skills: number; chars: number; fits: boolean; cut: string[]; skippedCategories: string[]; command: string[] | null;
+}
+/** The read behind GET /api/v1/sets/suggest?name=&prefer=. proposal is null unless categories were preferred. Nothing is written. */
+export interface SetSuggestion { budgetChars: number; groups: SuggestGroup[]; unknown: string[]; proposal: SetProposal | null }
 /** added: new in the library. removed: gone. changed: the content differs. moved: the same content, from another source. */
 export interface LockChanges { builtAt: string; first: boolean; added: string[]; removed: string[]; changed: string[]; moved: string[] }
 export interface Catalog {

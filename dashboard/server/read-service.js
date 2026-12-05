@@ -29,6 +29,7 @@ const { WIRING } = require('../../src/domain/wiring');
 const { inspectRepo } = require('../../src/application/worktrees');
 const { createGit } = require('../../src/infra/git');
 const { explainSkill } = require('../../src/application/explain');
+const { suggestSet } = require('../../src/application/suggest-set');
 const { AgentforgeError } = require('../../src/domain/errors');
 
 const COMPARE_LIMITS = Object.freeze({ maxFiles: 500, maxBytes: 5 * 1024 * 1024 });
@@ -635,6 +636,29 @@ class ReadService {
     // A --vault session names its vault as the CLI's --vault would; the core takes it through the environment.
     const env = this.vault ? { ...this.env, AGENTFORGE_VAULT_ROOT: path.resolve(this.vault) } : this.env;
     try { return explainSkill({ paths: this.paths, env, projectRoot: project.path, target, skill }); }
+    catch (e) {
+      if (e instanceof AgentforgeError && e.code === 'USAGE') throw new ReadError(ERROR.INVALID, e.message, 400);
+      throw e;
+    }
+  }
+
+  /**
+   * A starter set that fits the listing budget, from the CLI's `suggestSet`, unchanged. Asked for on demand, never by refresh().
+   * Nothing is written: `proposal.command` is the argv of `set create`, which the editor shows and does not run.
+   * The configured listing budget applies; the request cannot set one.
+   * @param {{ name: string, preferred: string[] }} request
+   */
+  suggestSetFor({ name, preferred }) {
+    this.context();   // validates the configuration, as explain() does
+    // The core reads every registered source; check their local boundaries first, as explain() and refresh() do.
+    try {
+      contained(this.paths.homedir, this.paths.reposJson);
+      for (const repo of loadRegistry(this.paths).repositories) localPath(sourceRootFor(this.paths, repo));
+      localPath(this.paths.mergedSkills);
+    } catch (e) { throw this.configError(e); }
+    // A --vault session names its vault as the CLI's --vault would; the core takes it through the environment.
+    const env = this.vault ? { ...this.env, AGENTFORGE_VAULT_ROOT: path.resolve(this.vault) } : this.env;
+    try { return suggestSet({ paths: this.paths, env, preferred, name }); }
     catch (e) {
       if (e instanceof AgentforgeError && e.code === 'USAGE') throw new ReadError(ERROR.INVALID, e.message, 400);
       throw e;
