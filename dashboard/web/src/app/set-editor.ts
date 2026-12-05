@@ -3,7 +3,7 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { map } from 'rxjs';
 import { Store, type SetRule, type SetSuggestion } from './store';
-import { applyProposal } from './suggest-set';
+import { applyProposal, createSuggestQueue } from './suggest-set';
 import { RULE_KINDS, fitBudget, libraryEntries, resolveRules, ruleMatches, ruleText, type LibraryEntry } from './set-rules';
 import { DEFAULT_BUDGET_CHARS } from './sets';
 
@@ -44,6 +44,7 @@ export class SetEditor {
         const set = n === 'new' ? null : c.sets.find(x => x.name === n);
         this.name.set(set ? set.name : '');
         this.rules.set(set ? set.rules.map(r => ({ ...r })) : []);
+        this.clearSuggestion();
       });
     });
   }
@@ -133,7 +134,6 @@ export class SetEditor {
   preferred = signal<string[]>([]);
   suggestBusy = signal(false);
   suggestError = signal('');
-  private suggestRequest = 0;
 
   toggleSuggest() {
     const open = !this.suggestOpen();
@@ -146,21 +146,26 @@ export class SetEditor {
     void this.suggest();
   }
 
-  /** Asks for a suggestion and, when it proposes rules, puts them in the editor. A read: it never saves. */
-  private async suggest() {
-    const request = ++this.suggestRequest;
-    this.suggestBusy.set(true); this.suggestError.set('');
-    try {
-      const result = await this.s.suggestSet(this.preferred());
-      if (request !== this.suggestRequest) return;
+  /** Asks for a suggestion and, when it proposes rules, puts them in the editor. A read: it never saves. Reads go one at a time, for the list showing now. */
+  private suggest() { this.queue.request(); }
+
+  private queue = createSuggestQueue<SetSuggestion>({
+    read: prefer => this.s.suggestSet(prefer),
+    current: () => this.preferred(),
+    onBusy: busy => { this.suggestBusy.set(busy); if (busy) this.suggestError.set(''); },
+    onResult: result => {
       this.suggestion.set(result);
       const rules = applyProposal(result.proposal);
       if (rules) this.rules.set(rules.map(r => ({ ...r })));
-    } catch {
-      if (request === this.suggestRequest) this.suggestError.set('The suggestion could not be read. Check the dashboard is still running, then try again.');
-    } finally { if (request === this.suggestRequest) this.suggestBusy.set(false); }
-  }
+    },
+    onError: () => this.suggestError.set('The suggestion could not be read. Check the dashboard is still running, then try again.'),
+  });
 
+  /** A different set starts with no suggestion: no table, ticks, left-out names or error from the last one. */
+  private clearSuggestion() {
+    this.queue.reset();
+    this.suggestOpen.set(false); this.suggestion.set(null); this.preferred.set([]); this.suggestError.set('');
+  }
   save() {
     if (!this.canSave() || this.s.changesLocked()) return;
     this.s.saveSet(this.name(), this.rules(), !this.isNew());

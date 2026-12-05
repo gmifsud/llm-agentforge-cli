@@ -27,6 +27,7 @@ test('suggestSetFor reports a category that does not exist as unknown', t => {
   const s = new ReadService(fixture(t).options);
   const result = s.suggestSetFor({ name: 'core', preferred: ['no-such-category'] });
   assert.deepEqual(result.unknown, ['no-such-category']);
+  assert.deepEqual(result.proposal.rules, []);
 });
 
 test('suggestSetFor proposes a set create command for a real category and writes nothing', t => {
