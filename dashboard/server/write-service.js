@@ -747,7 +747,8 @@ class WriteService {
     for (const [reason, names] of leaves) lines.push({ tone: 'note', text: `Leave ${plural(names.length, 'entry', 'entries')} alone, ${reason}${spelled([...new Set(names)].sort())}` });
     for (const r of plan.rows) if (r.note) lines.push({ tone: 'note', text: `${path.basename(r.path)}: ${r.note}` });
 
-    if (!links.length && !moves.length) conflicts.push('There is nothing to tidy: no worktree has a skills folder that agentforge can prove is its own.');
+    const empty = !links.length && !moves.length;
+    if (empty) lines.unshift({ tone: 'note', text: 'There is nothing to tidy: no worktree has a skills folder that agentforge can prove is its own. Applying changes nothing and records nothing.' });
     else {
       const user = Object.values(plan.userLevel).find(u => u.ok);
       if (user) lines.push({ tone: 'note', text: `The skills still come from ${user.folder} (a ${user.kind}), which every project of this agent reads.` });
@@ -760,7 +761,8 @@ class WriteService {
       run: () => {
         contained(this.paths.homedir, tidied);
         const fresh = planNow();
-        if (!fresh.totals.removeLinks && !fresh.totals.moved) throw refused('TIDY_NOTHING', 'There is nothing to tidy.');
+        // An empty tidy writes no manifest, so it can never become `last` and hide a real one from undo.
+        if (!fresh.totals.removeLinks && !fresh.totals.moved) return { lines: [{ tone: 'note', text: 'There is nothing to tidy. Nothing was changed or recorded.' }] };
         const done = applyTidy({ paths: this.paths, plan: fresh });
         return { lines: [
           { tone: 'change', text: `Tidied ${plural(fresh.totals.removeLinks, 'link')} and ${plural(fresh.totals.moved, 'skill folder')}` },
@@ -771,7 +773,8 @@ class WriteService {
 
   /**
    * Put back what a tidy took. The preview reads the record in paths.tidiedDir itself; it never calls the core's undo.
-   * `last` is the last folder, in sort order, that holds a manifest. Only `id` is read.
+   * `last` is the last folder, in sort order, that holds a manifest. Only `id` is read, and `last` stays `last` in the
+   * args: the preview says which tidy it means now, but apply resolves it again.
    */
   tidy_undo(args) {
     const id = args.id === undefined || args.id === null || args.id === '' ? 'last' : str(args.id, 'Tidy', { max: 128 });
@@ -792,13 +795,15 @@ class WriteService {
     const entries = Array.isArray(manifest.entries) ? manifest.entries : [];
     const links = entries.filter(e => e.type === 'link').length;
     const lines = [
+      ...(id === 'last' ? [{ tone: 'note', text: `The last tidy is ${manifest.id || name}. Applying undoes whichever tidy is the last one at that moment.` }] : []),
       { tone: 'change', text: `Put back ${plural(links, 'link')} and ${plural(entries.length - links, 'skill folder')} that the tidy of ${manifest.repository || 'a repository'} took${manifest.at ? ` on ${manifest.at}` : ''}` },
       { tone: 'note', text: 'Nothing is overwritten. If something is in a place now, the undo is refused and nothing changes.' },
     ];
-    return { title, lines, conflicts: [], ok: true, args: { id: name },
+    return { title, lines, conflicts: [], ok: true, args: { id },
+      // `last` stays `last`: the core resolves it again when this runs.
       run: () => {
         try {
-          const done = undoTidy({ paths: this.paths, id: name });
+          const done = undoTidy({ paths: this.paths, id });
           return { lines: [{ tone: 'change', text: `Put back ${plural(done.restored, 'thing')} from the tidy ${done.id}` }] };
         } catch (e) {
           // The core says nothing was changed and keeps the places that are taken in details; the person needs to see them.

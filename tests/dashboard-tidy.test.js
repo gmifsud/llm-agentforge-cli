@@ -79,7 +79,8 @@ test('tidy.undo: puts the link and the moved skill back; a second undo is refuse
 
   const preview = w.svc.preview({ kind: 'tidy.undo', args: { id: 'last' } });
   assert.equal(preview.ok, true, JSON.stringify(preview.conflicts));
-  assert.deepEqual(preview.args, { id: fs.readdirSync(w.svc.paths.tidiedDir)[0] }, 'the id is the tidy it found');
+  assert.deepEqual(preview.args, { id: 'last' }, 'last stays last in the args');
+  assert.ok(preview.lines.some(l => l.text.includes(fs.readdirSync(w.svc.paths.tidiedDir)[0])), 'the preview says which tidy last is now: ' + said(preview));
   const [result] = w.svc.apply([{ kind: 'tidy.undo', args: { id: 'last' } }]).results;
   assert.equal(result.status, 'applied', JSON.stringify(result));
   assert.equal(inspectDestination(w.codexSkills).kind, 'link', 'the link is back');
@@ -118,6 +119,44 @@ test('tidy.undo: last is the last directory in sort order that holds a manifest'
   assert.equal(last.ok, false);
   assert.deepEqual(last.conflicts, ['Tidy 2026-02-01 was already undone.']);
   assert.equal(w.svc.preview({ kind: 'tidy.undo', args: { id: '2026-01-01' } }).ok, true);
+});
+
+test('tidy.undo: last is resolved again at apply; a specific id stays that id', t => {
+  const w = world(t);
+  const tidied = w.svc.paths.tidiedDir;
+  const manifestAt = (id, status) => {
+    fs.mkdirSync(path.join(tidied, id), { recursive: true });
+    fs.writeFileSync(path.join(tidied, id, 'manifest.json'), JSON.stringify({ id, status, entries: [] }));
+  };
+  manifestAt('2026-01-01', 'applied');
+  const preview = w.svc.preview({ kind: 'tidy.undo', args: { id: 'last' } });
+  assert.deepEqual(preview.args, { id: 'last' });
+  assert.ok(preview.lines.some(l => l.text.includes('2026-01-01')), said(preview));
+  assert.deepEqual(w.svc.preview({ kind: 'tidy.undo', args: { id: '2026-01-01' } }).args, { id: '2026-01-01' });
+  manifestAt('2026-02-01', 'applied');   // made after the preview
+  assert.equal(w.svc.apply([{ kind: 'tidy.undo', args: preview.args }]).results[0].status, 'applied');
+  const status = id => JSON.parse(fs.readFileSync(path.join(tidied, id, 'manifest.json'), 'utf8')).status;
+  assert.equal(status('2026-02-01'), 'undone', 'the tidy that last means at apply time');
+  assert.equal(status('2026-01-01'), 'applied');
+});
+
+test('tidy.apply: a tidy with nothing to remove or move is ok, says so, and records nothing', t => {
+  const w = world(t);
+  assert.equal(w.svc.apply([{ kind: 'tidy.apply', args: { projectId: w.projectId, target: 'codex' } }]).results[0].status, 'applied');
+  const [first] = fs.readdirSync(w.svc.paths.tidiedDir);
+  const before = contentSnapshot(w.root);
+
+  const preview = w.svc.preview({ kind: 'tidy.apply', args: { projectId: w.projectId, target: 'codex' } });
+  assert.equal(preview.ok, true, JSON.stringify(preview.conflicts));
+  assert.deepEqual(preview.conflicts, []);
+  assert.ok(preview.lines.some(l => /nothing to tidy/.test(l.text)), said(preview));
+  assert.ok(!preview.lines.some(l => /Undo puts/.test(l.text)), said(preview));
+  const [result] = w.svc.apply([{ kind: 'tidy.apply', args: preview.args }]).results;
+  assert.equal(result.status, 'applied', JSON.stringify(result));
+  assert.match(result.lines.map(l => l.text).join(' '), /nothing to tidy/i);
+  assert.deepEqual(contentSnapshot(w.root), before, 'nothing changed and no manifest was written');
+  assert.deepEqual(fs.readdirSync(w.svc.paths.tidiedDir), [first], 'the empty tidy did not become last');
+  assert.equal(w.svc.preview({ kind: 'tidy.undo', args: {} }).ok, true, 'the real tidy can still be undone');
 });
 
 test('tidy.apply: a repository with no other worktrees has nothing to tidy', t => {
