@@ -36,7 +36,7 @@ const { createHash } = require('node:crypto');
 const idFor = (...values) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 /** Steps whose failure never cancels the others: updating one source, or asking one tool. */
 const INDEPENDENT = new Set(['source.fetch', 'project.verify']);
-const KINDS = ['source.attach', 'source.detach', 'source.fetch', 'library.prefer', 'library.keep', 'library.unkeep', 'library.rekeep', 'library.order', 'library.rebuild', 'project.add', 'project.forget', 'project.wire', 'project.verify', 'set.save', 'set.remove', 'skill.setaside', 'skill.restore', 'project.adopt'];
+const KINDS = ['source.attach', 'source.detach', 'source.fetch', 'library.prefer', 'library.keep', 'library.unkeep', 'library.rekeep', 'library.order', 'library.rebuild', 'project.add', 'project.forget', 'project.wire', 'project.verify', 'set.save', 'set.remove', 'skill.setaside', 'skill.restore', 'project.adopt', 'user.link'];
 const LINK_TYPES = ['auto', 'junction', 'symlink', 'copy'];
 const list = (names, max = 6) => names.length <= max ? names.join(', ') : `${names.slice(0, max).join(', ')} and ${names.length - max} more`;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -656,6 +656,47 @@ class WriteService {
         const changed = chosen.filter(plan => plan.actions.some(a => a.kind !== 'append-gitignore')).map(plan => plan.target);
         const hints = [...new Set(changed.map(t => RELOAD[t]).filter(Boolean))].map(text => ({ tone: 'note', text }));
         return { lines: [...lines, ...(hints.length ? [{ tone: 'note', text: 'To use them in a session that is already open:' }, ...hints] : [])] };
+      } };
+  }
+
+  /**
+   * Wire one agent's skills folder in the home folder, the one every project of that agent reads. Only `target` and
+   * `set` are read. Whatever else the request carries (a force, a no-preserve, a path) is dropped, so a stray field
+   * cannot replace the folder: it is always merged into, and what is there is kept.
+   */
+  user_link(args) {
+    const target = str(args.target, 'Agent', { max: 64 });
+    if (!TARGETS[target]) throw bad(`Choose an agent: ${Object.keys(TARGETS).join(', ')}.`);
+    const setName = args.set === undefined || args.set === null ? null : str(args.set, 'Set', { max: 64 });
+    const home = this.paths.homedir;
+    localPath(home);
+    const lines = [], conflicts = [];
+    let library = this.paths.mergedSkills, label = 'the library';
+    if (setName) {
+      label = `the set ${setName}`;
+      try { library = setsApp.viewForLink(this.paths, setName); }
+      catch (e) { if (e instanceof AgentforgeError) { library = null; conflicts.push(e.message); } else throw e; }
+    } else if (inspectDestination(library).kind !== 'directory') {
+      library = null;
+      conflicts.push('The library has not been built yet. Rebuild the library first.');
+    }
+    const [plan] = library ? planProject({
+      projectRoot: home, targetSelector: [target], vars: buildVars({ projectRoot: home, env: {} }), templatesDir: this.paths.templatesDir,
+      vaultRoot: library, linkType: 'auto', preserve: true, force: false, platform: process.platform, withDoc: false, gitignore: false,
+    }) : [];
+    if (plan) {
+      for (const a of plan.actions) lines.push(describeAction(a, home, library, this.primary(), label));
+      for (const n of plan.notes) lines.push({ tone: 'note', text: `${target}: ${humanNote(n, label)}` });
+      for (const c of plan.conflicts) conflicts.push(`${target}: ${humanConflict(c, false)}`);
+      if (!setName) lines.push({ tone: 'warn', text: `Every session of ${TOOL_NAMES[target] || target} will carry the whole library, every description of it, and most will not fit. A set holds fewer.` });
+      if (!lines.some(l => l.tone !== 'note' && l.tone !== 'warn')) lines.push({ tone: 'note', text: 'Already wired. Nothing to change.' });
+    }
+    return { title: `Wire ${TOOL_NAMES[target] || target} in your home folder`, lines, conflicts, ok: conflicts.length === 0, args: { target, set: setName },
+      // apply() re-plans through describe(); applyPlan re-checks every precondition.
+      run: () => {
+        if (plan && plan.conflicts.length === 0) applyPlan(plan);
+        const hint = RELOAD[target];
+        return { lines: [...lines, ...(hint ? [{ tone: 'note', text: 'To use them in a session that is already open:' }, { tone: 'note', text: hint }] : [])] };
       } };
   }
 }
