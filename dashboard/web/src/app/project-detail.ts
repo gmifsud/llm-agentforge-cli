@@ -5,7 +5,7 @@ import { feedsFix, fixIntent, wiringStatus, type FixIntent } from './wiring-fix'
 import { fitBudget, libraryEntries, resolveRules } from './set-rules';
 import { DEFAULT_BUDGET_CHARS } from './sets';
 import { adoptSummary } from './skill-actions';
-import { INVOKE, agentState, isVerified, isWorking, staleCopy, unwiredNames, verifiedLine } from './agent-status';
+import { INVOKE, agentState, isVerified, hasOtherWorktreeFolder, isWorking, staleCopy, unwiredNames, verifiedLine } from './agent-status';
 
 /** src/domain/wiring.js's WIRING.VAULT_LINK, which the server sends as wiring.kind. */
 const WIRING_VAULT_LINK = 'vault-link';
@@ -133,8 +133,8 @@ export class ProjectDetail {
   plannedFor(target: string) {
     return this.s.pendingFor('project.wire', a => a['projectId'] === this.id() && Array.isArray(a['targets']) && (a['targets'] as string[]).includes(target)).length > 0;
   }
-  /** Tidy is offered for a wired agent when the repository has other worktrees to tidy. */
-  canTidy(t: TargetReport) { return this.working(t) && !this.plannedFor(t.id) && (this.worktrees()?.total ?? 0) > 1; }
+  /** Tidy is offered for a wired agent when another worktree has a skills folder for that same agent. */
+  canTidy(t: TargetReport) { return this.working(t) && !this.plannedFor(t.id) && hasOtherWorktreeFolder(this.worktrees()?.folders, t.id); }
   plannedTidy(target: string) { return this.s.pendingFor('tidy.apply', a => a['projectId'] === this.id() && a['target'] === target).length > 0; }
   plannedVerify(target: string) { return this.s.pendingFor('project.verify', a => a['projectId'] === this.id() && a['target'] === target).length > 0; }
 
