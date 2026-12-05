@@ -11,7 +11,7 @@ import { CHANGES_PREFERENCE_KEY } from './changes-presentation';
 
 const library = { path: 'lib', built: true, builtAt: '', invalid: false, size: 1, add: [], remove: [], change: [], inSync: true };
 const catalog: Catalog = {
-  generation: 'g1', startedAt: '', completedAt: '', status: 'complete', mergeAvailable: true, library, projects: [], health: null, sourceOrder: ['source'], sourceOrderExplicit: false, sinceLastBuild: null, sets: [], setAside: [],
+  generation: 'g1', startedAt: '', completedAt: '', status: 'complete', mergeAvailable: true, library, projects: [], health: null, sourceOrder: ['source'], sourceOrderExplicit: false, sinceLastBuild: null, sets: [], setAside: [], vaultGap: null, notAdapted: [],
   sources: [{ id: 'source', key: 'vault', kind: 'primary', name: 'Primary vault', location: 'fixture', root: 'fixture', state: 'available', revision: null, count: 1, rejectionCount: 0, error: null }],
   skills: [{ id: 'skill', sourceId: 'source', name: 'test-skill', relativePath: 'test-skill' }],
   winnerIds: ['skill'], collisions: [], keptIssues: [], rejected: [], warnings: [],
@@ -78,6 +78,34 @@ describe('client state', () => {
     expect(store.blocked()).toBe(false);
     store.tray.update(l => [l[0], { ...l[1], preview: { ...l[1].preview!, conflicts: ['claude: .claude/skills points somewhere else.'] } }]);
     expect(store.blocked()).toBe(true);
+  });
+
+  it('a tidy refused for an unmanaged home folder waits for the home link queued before it; alone it is blocked', async () => {
+    const homeRefusal = { kind: 'tidy.apply', title: 'Tidy', lines: [], ok: false, conflicts: ['The home folder is not managed yet. Wire Codex in your home folder first.'] };
+    const answer = async () => {
+      for (let n = 0; n < 4; n++) {
+        for (const req of http.match('/api/v1/changes/preview')) req.flush(req.request.body.change.kind === 'tidy.apply' ? homeRefusal : ok('Link'));
+        await Promise.resolve(); await Promise.resolve();
+      }
+    };
+    store.tidy('p1', 'codex');
+    store.linkUser('codex', null);
+    expect(store.tray().map(i => i.change.kind)).toEqual(['user.link', 'tidy.apply']);
+    expect(store.tray().map(i => i.deferred)).toEqual([false, true]);
+    await answer();
+    expect(store.tray().every(i => i.preview)).toBe(true);
+    expect(store.blocked()).toBe(false);
+
+    store.remove(store.tray()[0].uid);
+    expect(store.tray().map(i => i.deferred)).toEqual([false]);
+    expect(store.blocked()).toBe(true);
+  });
+
+  it('a tidy waits only for a home link of the same agent', async () => {
+    store.tidy('p1', 'codex');
+    store.linkUser('claude', null);
+    expect(store.tray().map(i => i.deferred)).toEqual([false, false]);
+    for (let n = 0; n < 4; n++) { for (const req of http.match('/api/v1/changes/preview')) req.flush(ok('x')); await Promise.resolve(); await Promise.resolve(); }
   });
 
   const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
@@ -287,6 +315,46 @@ describe('client state', () => {
     store.verifyMany([]);
     expect(store.tray().length).toBe(3);
     for (let n = 0; n < 8; n++) { for (const req of http.match('/api/v1/changes/preview')) req.flush(ok('x')); await Promise.resolve(); await Promise.resolve(); }
+  });
+
+  describe('home folder and tidy', () => {
+    const forbidden = ['noPreserve', 'force', 'includeEdited', 'plan', 'path'];
+    const queuedChange = () => { expect(store.tray().length).toBe(1); return store.tray()[0].change; };
+    const settle = async () => { for (let n = 0; n < 4; n++) { for (const req of http.match('/api/v1/changes/preview')) req.flush(ok('x')); await Promise.resolve(); await Promise.resolve(); } };
+
+    it('linkUser queues one user.link with the agent and the set, and nothing else', async () => {
+      store.catalog.set(catalog);
+      store.linkUser('codex', 'core');
+      expect(queuedChange()).toEqual({ kind: 'user.link', args: { target: 'codex', set: 'core' } });
+      for (const key of forbidden) expect(Object.keys(queuedChange().args!)).not.toContain(key);
+      await settle();
+    });
+
+    it('linkUser with no set sends set: null, so the whole library is asked for and the preview warns', async () => {
+      store.catalog.set(catalog);
+      store.linkUser('codex', null);
+      expect(queuedChange()).toEqual({ kind: 'user.link', args: { target: 'codex', set: null } });
+      await settle();
+    });
+
+    it('tidy queues one tidy.apply with the project and the agent, and nothing else', async () => {
+      store.catalog.set(catalog);
+      store.tidy('p1', 'codex');
+      expect(queuedChange()).toEqual({ kind: 'tidy.apply', args: { projectId: 'p1', target: 'codex' } });
+      for (const key of forbidden) expect(Object.keys(queuedChange().args!)).not.toContain(key);
+      await settle();
+    });
+
+    it('undoTidy queues one tidy.undo for the last tidy unless an id is given', async () => {
+      store.catalog.set(catalog);
+      store.undoTidy();
+      expect(queuedChange()).toEqual({ kind: 'tidy.undo', args: { id: 'last' } });
+      for (const key of forbidden) expect(Object.keys(queuedChange().args!)).not.toContain(key);
+      await settle();
+      store.discard(); store.undoTidy('2026-01-01');
+      expect(queuedChange()).toEqual({ kind: 'tidy.undo', args: { id: '2026-01-01' } });
+      await settle();
+    });
   });
 
   it('a comparison answer for an earlier request is ignored', async () => {
@@ -649,6 +717,44 @@ describe('client state', () => {
       expect((fixture.nativeElement as HTMLElement).textContent).toContain('Kept copy, appears after the library is rebuilt');
       store.catalog.set(withKept(true));
       expect(store.reason(store.skillById('kept-tdd')!)).toBe('In the library');
+    });
+
+    describe('Nodus skills', () => {
+      const ADAPTED = 'Adapted from the Nodus layout. The source was not edited.';
+      const REBUILD = 'The copy appears after the library is rebuilt.';
+      const nodus = (built: boolean): Catalog => ({ ...catalog, skills: [{ id: 'nodus-skill', sourceId: 'source', name: 'nodus-skill', relativePath: 'nodus-skill', adapted: { built } }], winnerIds: ['nodus-skill'] });
+      const inspectorText = async (c: Catalog) => {
+        store.catalog.set(c); store.selectSkill('nodus-skill');
+        const fixture = TestBed.createComponent(Library); await fixture.whenStable();
+        return (fixture.nativeElement as HTMLElement).querySelector('aside.inspector')?.textContent || '';
+      };
+
+      it('a built adapted copy says it was adapted and does not mention a rebuild', async () => {
+        const text = await inspectorText(nodus(true));
+        expect(text).toContain(ADAPTED); expect(text).not.toContain(REBUILD);
+      });
+
+      it('an adapted copy not built yet also says it appears after the library is rebuilt', async () => {
+        const text = await inspectorText(nodus(false));
+        expect(text).toContain(ADAPTED); expect(text).toContain(REBUILD);
+      });
+
+      it('a skill that is not adapted carries neither sentence', async () => {
+        store.catalog.set(catalog); store.selectSkill('skill');
+        const fixture = TestBed.createComponent(Library); await fixture.whenStable();
+        const text = (fixture.nativeElement as HTMLElement).textContent || '';
+        expect(text).not.toContain('Adapted from the Nodus layout'); expect(text).not.toContain('Left out, because');
+      });
+
+      it('lists the skills left out under the table, in name order', async () => {
+        store.catalog.set({ ...catalog, notAdapted: [{ name: 'zeta', sourceId: 'source', needs: ['mcp'] }, { name: 'alpha', sourceId: 'source', needs: ['browser', 'shell'] }] });
+        const fixture = TestBed.createComponent(Library); await fixture.whenStable();
+        const host: HTMLElement = fixture.nativeElement;
+        const section = host.querySelector('section.not-adapted')!;
+        expect(section.querySelector('p')?.textContent).toBe('Left out, because only the Nodus app can run them:');
+        expect([...section.querySelectorAll('li')].map(li => li.textContent)).toEqual(['alpha (needs browser, shell)', 'zeta (needs mcp)']);
+        expect(host.querySelector('table')!.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      });
     });
 
     it('a missing issue needs no clash; Remove queues the unkeep and a rebuild', async () => {

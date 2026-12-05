@@ -10,8 +10,12 @@
       <li [class]="'agent ' + state(t).tone" [class.planned]="plannedFor(t.id)" [class.copied]="t.feeds === 'copy'" [class.verified]="isVerified(t)">
         <span class="agent-name">{{ agents[t.id] }}</span>
         <span class="agent-state">
-          @if (plannedFor(t.id)) { Will read the library } @else { {{ state(t).text }} }
+          @if (plannedFor(t.id)) { Will read the library } @else { {{ status(t) }} }
         </span>
+        @if (!plannedFor(t.id)) {
+          @if (vaultNote(t); as note) { <span class="agent-doc">{{ note }}</span> }
+          @if (worktreeNote(t); as note) { <span class="agent-doc">{{ note }}</span> }
+        }
         @if (working(t) && !plannedFor(t.id)) {
           @if (plannedVerify(t.id)) { <span class="agent-doc planned-note">Will be checked when you apply</span> }
           @else if (verified(t); as v) { <span class="agent-doc" [class.verified-line]="v.good" [class.caution-line]="!v.good">{{ v.text }}</span> }
@@ -21,20 +25,26 @@
         @if (plannedAdopt(t.id)) { <span class="agent-doc planned-note">Will be adopted when you apply</span> }
         @if (t.feeds !== 'none' || t.docExists) { <span class="agent-doc">{{ t.doc }} {{ t.docExists ? 'present' : 'missing' }}</span> }
         @if (!plannedFor(t.id)) {
-          @if (needsRepoint(t)) {
+          @if (fixOf(t); as intent) {
+            <button type="button" class="quiet tiny" (click)="applyFix(t)" [disabled]="s.applying()" [attr.aria-label]="fixAria(t, intent)">{{ fixLabel(t, intent) }}</button>
+          } @else if (feedsFix(t) === 'repoint') {
             <button type="button" class="quiet tiny" (click)="s.repoint(report().project.id, t)" [disabled]="s.applying()"
                     [attr.aria-label]="'Repoint ' + agents[t.id] + ' in ' + report().project.name + ' to the library'">Repoint</button>
-          } @else if (needsCopy(t)) {
+          } @else if (feedsFix(t) === 'copy') {
             <button type="button" class="quiet tiny" (click)="s.copyFor(report().project.id, t)" [disabled]="s.applying()"
                     [attr.aria-label]="'Give ' + agents[t.id] + ' in ' + report().project.name + ' a copy of the library'">Copy instead</button>
-          } @else if (staleCopy(t)) {
+          } @else if (feedsFix(t) === 'refresh') {
             <button type="button" class="quiet tiny" (click)="s.copyFor(report().project.id, t)" [disabled]="s.applying()"
                     [attr.aria-label]="'Refresh the copy for ' + agents[t.id] + ' in ' + report().project.name">Refresh copy</button>
           } @else if (working(t) && !isVerified(t) && !plannedVerify(t.id)) {
             <button type="button" class="quiet tiny" (click)="s.verify(report().project.id, t)" [disabled]="s.applying()"
                     [attr.aria-label]="'Verify ' + agents[t.id] + ' in ' + report().project.name">Verify</button>
           }
-          @if (t.adoptable && !plannedAdopt(t.id)) {
+          @if (canTidy(t) && !plannedTidy(t.id)) {
+            <button type="button" class="quiet tiny" (click)="s.tidy(report().project.id, t.id)" [disabled]="s.changesLocked()"
+                    [attr.aria-label]="'Tidy ' + agents[t.id] + ' in the other worktrees of ' + report().project.name">Tidy this agent's other worktrees</button>
+          }
+          @if (t.adoptable && !plannedAdopt(t.id) && fixOf(t) !== 'adopt') {
             <button type="button" class="quiet tiny" (click)="adopting.set(t.id)" [disabled]="s.applying()"
                     [attr.aria-label]="'Adopt the skills folder of ' + agents[t.id] + ' in ' + report().project.name">Adopt</button>
           }
@@ -92,8 +102,22 @@
       }
     </fieldset>
     @if (wireTargets().has('antigravity')) { <p class="fine">Antigravity does not follow links, so .agents/skills becomes a copy. Refresh it after the library changes.</p> }
-    <label class="inline"><input type="checkbox" [checked]="wireDocs()" (change)="wireDocs.set($any($event.target).checked)"> Write the instruction file if it is missing</label>
-    <label class="inline"><input type="checkbox" [checked]="wireCopy()" (change)="wireCopy.set($any($event.target).checked)"> Copy the skills instead of linking</label>
+    <label class="inline"><input type="checkbox" [disabled]="wireHome() && !!homeTarget()" [checked]="wireDocs()" (change)="wireDocs.set($any($event.target).checked)"> Write the instruction file if it is missing</label>
+    @if (homeTarget(); as home) {
+      <label class="inline"><input type="checkbox" [checked]="wireHome()" (change)="wireHome.set($any($event.target).checked)"> Also wire my home folder</label>
+      @if (wireHome()) {
+        <p class="fine">This links {{ agents[home] }}'s own skills folder in your home folder, so it applies to every project {{ agents[home] }} opens, not just this one. Nothing is wired in this project by this step, so the instruction file and copy options do not apply.</p>
+        @if (s.catalog()?.sets?.length) {
+          <label class="inline">What {{ agents[home] }} reads there
+            <select [value]="wireHomeSet()" (change)="wireHomeSet.set($any($event.target).value)" aria-label="What the home folder reads">
+              <option value="">The whole library</option>
+              @for (set of s.catalog()!.sets; track set.name) { <option [value]="set.name">{{ set.name }}</option> }
+            </select>
+          </label>
+        }
+      }
+    }
+    <label class="inline"><input type="checkbox" [disabled]="wireHome() && !!homeTarget()" [checked]="wireCopy()" (change)="wireCopy.set($any($event.target).checked)"> Copy the skills instead of linking</label>
     @if (wireCopy()) { <p class="fine">A copy does not follow later changes to the library.</p> }
     <div class="actions">
       <button type="submit" class="primary" [disabled]="!wireTargets().size || s.changesLocked()">Wire</button>
@@ -103,7 +127,9 @@
 } @else if (report().state === 'available') {
   <div class="actions">
     <button type="button" class="quiet" (click)="openWire()" [disabled]="s.applying()">Wire agents</button>
+    <button type="button" class="quiet" (click)="s.undoTidy()" [disabled]="s.changesLocked()">Undo last tidy</button>
     <a class="button quiet" routerLink="/map" [queryParams]="{ project: report().project.id }">Show wiring</a>
+    <a class="button quiet" routerLink="/library" [queryParams]="{ project: report().project.id }">Explain a skill</a>
     @if (report().project.origin === 'saved') {
       <button type="button" class="quiet" (click)="s.forgetProject(report().project.id)" [disabled]="s.applying()">Remove from list</button>
     }

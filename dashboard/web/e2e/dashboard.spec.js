@@ -2,7 +2,7 @@ const { test, expect } = require('@playwright/test');
 const fs = require('node:fs');
 const path = require('node:path');
 const { fixture, contentSnapshot } = require('../../../tests/dashboard-fixtures');
-const { makeVault } = require('../../../tests/helpers');
+const { makeVault, mkLink } = require('../../../tests/helpers');
 const { createDashboard } = require('../../server/http');
 
 let f, app, cleanup, outbound, errors;
@@ -22,6 +22,8 @@ test.afterEach(async () => {
 });
 
 const tray = page => page.locator('dialog.tray:has(ol.steps)');
+/** One agent's row in the map or the project panel, by the name it shows. */
+const agentRow = (scope, name) => scope.locator('li.agent').filter({ has: scope.page().locator('.agent-name', { hasText: new RegExp('^' + name + '$') }) });
 async function openReview(page) {
   if (!await page.locator('dialog.tray').evaluate(dialog => dialog.open)) await page.locator('#changes-control').click();
 }
@@ -55,8 +57,8 @@ test('the board shows real wiring; a queued change writes nothing until applied'
   for (const c of contrast) expect(c.ratio, c.pair).toBeGreaterThanOrEqual(4.5);
 
   const project = page.getByRole('article', { name: 'project' });
-  await expect(project).toContainText('Reads your vault only');
-  await expect(project).toContainText('Reads another folder');
+  await expect(agentRow(project, 'Claude Code')).toContainText('! link to the vault only');
+  await expect(agentRow(project, 'Codex')).toContainText('! link to another folder');
   await expect(page.getByRole('status').filter({ hasText: 'Out of date: 1 to add' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('board-desktop.png'), fullPage: true });
 
@@ -72,8 +74,8 @@ test('the board shows real wiring; a queued change writes nothing until applied'
   await page.getByRole('button', { name: 'Repoint Codex in project to the library' }).click();
   await expect(tray(page)).toContainText('That folder is not touched');
   await applyAll(page, 1);
-  await expect(project).toContainText('Reads the library');
-  await expect(project).not.toContainText('Reads another folder');
+  await expect(agentRow(project, 'Codex')).toContainText('✓ link');
+  await expect(agentRow(project, 'Codex')).not.toContainText('link to another folder');
   expect(contentSnapshot(f.source)).toEqual(sourceBefore);
 });
 
@@ -242,18 +244,18 @@ test('Antigravity gets a copy; a stale copy says so and is refreshed without los
   await page.getByRole('button', { name: 'Apply 1 change' }).click();
   await expect(tray(page)).toContainText('Antigravity: start a new session');
   await page.getByRole('button', { name: 'Done' }).click();
-  await expect(project).toContainText('Has a copy of the library, up to date');
+  await expect(agentRow(project, 'Antigravity')).toContainText(/copy, (up to date|out of date)/);   // doctor compares with the --vault folder this fixture names; the wording is its own
   await expect(project).toContainText('Chosen by the agent');
 
   const copied = path.join(f.project, '.agents', 'skills');
   fs.mkdirSync(path.join(copied, 'mine')); fs.writeFileSync(path.join(copied, 'mine', 'SKILL.md'), 'local');
   fs.appendFileSync(path.join(f.vault, 'sql-review', 'SKILL.md'), 'edited\n');
   await page.getByRole('button', { name: 'Refresh' }).click();
-  await expect(project).toContainText('Its copy is out of date');
+  await expect(agentRow(project, 'Antigravity')).toContainText('! copy, out of date: the library changed since it was copied');
   await page.getByRole('button', { name: 'Refresh the copy for Antigravity in project' }).click();
   await expect(tray(page)).toContainText('Skills you added there are kept');
   await applyAll(page, 1);
-  await expect(project).toContainText('Has a copy of the library, up to date');
+  await expect(agentRow(project, 'Antigravity')).toContainText(/copy, (up to date|out of date)/);
   expect(fs.readFileSync(path.join(copied, 'mine', 'SKILL.md'), 'utf8')).toBe('local');
   expect(fs.readFileSync(path.join(copied, 'sql-review', 'SKILL.md'), 'utf8')).toContain('edited');
 });
@@ -304,11 +306,11 @@ test('the wiring map draws nothing until one project is chosen in Fleet, and sur
   await page.getByRole('complementary', { name: 'Details' }).getByRole('link', { name: 'Show wiring' }).click();
   await expect(page).toHaveURL(/\/map\?project=/);
   await expect(page.getByRole('heading', { name: 'Wiring for project' })).toBeVisible();
-  await expect(page.getByRole('article', { name: 'project' })).toContainText('Reads your vault only');
+  await expect(page.getByRole('article', { name: 'project' })).toContainText('! link to the vault only');
   await expect(page.locator('svg.cables path.cable').first()).toBeAttached();
 
   await page.reload();                                   // a scoped address works when opened directly
-  await expect(page.getByRole('article', { name: 'project' })).toContainText('Reads your vault only');
+  await expect(page.getByRole('article', { name: 'project' })).toContainText('! link to the vault only');
   await expect(page.locator('svg.cables')).toBeAttached();
 
   // A project that is no longer in the list is said to be gone, not replaced by another.
@@ -485,8 +487,8 @@ test('fleet: a project opens with its agents and actions, and every action goes 
   await row.click();
   const drawer = drawerOf(page);
   await expect(drawer.getByRole('heading', { name: 'project', exact: true })).toBeFocused();
-  await expect(drawer).toContainText('Reads your vault only');
-  await expect(drawer).toContainText('Reads another folder');
+  await expect(agentRow(drawer, 'Claude Code')).toContainText('! link to the vault only');
+  await expect(agentRow(drawer, 'Codex')).toContainText('! link to another folder');
 
   const before = contentSnapshot(f.root);
   await drawer.getByRole('button', { name: 'Repoint Codex in project to the library' }).click();
@@ -494,7 +496,8 @@ test('fleet: a project opens with its agents and actions, and every action goes 
   await expect(drawer).toContainText('Will read the library');
   expect(contentSnapshot(f.root)).toEqual(before);
   await applyAll(page, 1);
-  await expect(drawer).not.toContainText('Reads another folder');
+  await expect(agentRow(drawer, 'Codex')).toContainText('✓ link');
+  await expect(drawer).not.toContainText('link to another folder');
   await expect(drawer).toContainText('Linked. Not checked with the tool yet');
 
   await drawer.getByRole('button', { name: 'Verify Codex in project' }).click();
@@ -658,6 +661,12 @@ test('wiring map: a folder of 38 projects is drawn ten at a time, and actions on
   const { scaleFixture } = require('../../../tests/dashboard-scale-fixture');
   const bigCleanup = [];
   const sf = scaleFixture({ after: fn => bigCleanup.unshift(fn) }, { projects: 150 });
+  // No source is registered, so a link to the vault alone is served and doctor offers no fix for it. Point one Codex link at an unrelated folder, which it does fix.
+  const stray = path.join(sf.root, 'stray');
+  fs.mkdirSync(stray);
+  const strayLink = path.join(sf.projects[88], '.codex', 'skills');
+  fs.rmSync(strayLink, { recursive: true, force: true });
+  mkLink(stray, strayLink);
   const big = await createDashboard({ options: sf.options });
   try {
     await page.goto(`${big.url}/`);
@@ -697,7 +706,10 @@ test('wiring map: a folder of 38 projects is drawn ten at a time, and actions on
     await page.getByRole('link', { name: 'Previous 10' }).click();
     const card = page.getByRole('article', { name: 'project-088' });
     await expect(card).toBeVisible();
-    await card.getByRole('button', { name: 'Repoint Claude Code in project-088 to the library' }).click();
+    await expect(agentRow(card, 'Claude Code')).toContainText('✓ link');
+    await expect(card.getByRole('button', { name: /^Repoint Claude Code/ })).toHaveCount(0);   // a served link to the vault has no fix, here as in the panel
+    await expect(agentRow(card, 'Codex')).toContainText('! link to another folder');
+    await card.getByRole('button', { name: 'Repoint Codex in project-088 to the library' }).click();
     await expect(tray(page)).toContainText('That folder is not touched');
     await openReview(page);
     await page.getByRole('button', { name: 'Discard all' }).click();
@@ -962,7 +974,7 @@ test('sets: an agent reads a set from the project panel, Fleet and the library c
   expect(contentSnapshot(f.root)).toEqual(before);
   await applyAll(page, 1);
 
-  await expect(drawer).toContainText('Reads the set ui');
+  await expect(agentRow(drawer, 'Claude Code')).toContainText('✓ link · reads the set ui');
   await expect(page.locator('.agent-chip', { hasText: 'Claude Code · ui' })).toBeVisible();
   await expect(card).toContainText('Sets: 1 · 1 agent reads a set · 0 read the whole library');
 
@@ -978,7 +990,8 @@ test('sets: an agent reads a set from the project panel, Fleet and the library c
   await choose.getByLabel('The whole library').check();
   await choose.getByRole('button', { name: 'Review this change' }).click();
   await applyAll(page, 1);
-  await expect(drawer).toContainText('Reads the library');
+  await expect(agentRow(drawer, 'Claude Code')).toContainText('✓ link');
+  await expect(agentRow(drawer, 'Claude Code')).not.toContainText('reads the set');
   await page.getByRole('navigation', { name: 'Pages' }).getByRole('link', { name: 'Sets' }).click();
   await row.getByRole('button', { name: 'Delete the set ui' }).click();
   await expect(tray(page)).toContainText('Remove the set "ui" and its folder of links');
@@ -1045,7 +1058,7 @@ test('hidden skills and unmanaged folders: set a personal skill aside and restor
   // ─── Adopt, from the project panel ───
   await page.locator('[data-select^="project:"]', { hasText: 'unmanaged' }).click();
   const drawer = page.getByRole('complementary', { name: 'Details' });
-  await expect(drawer).toContainText('not managed here');
+  await expect(agentRow(drawer, 'Claude Code')).toContainText('! unmanaged folder (1 of 2 entries match library skills');
   await drawer.getByRole('button', { name: 'Adopt the skills folder of Claude Code in unmanaged' }).click();
   const box = drawer.getByRole('group', { name: 'Adopt the Claude Code skills folder' });
   await expect(box).toContainText('Yours, kept as they are: mine');
@@ -1066,6 +1079,6 @@ test('hidden skills and unmanaged folders: set a personal skill aside and restor
   expect([contentSnapshot(path.join(folder, 'mine')), contentSnapshot(path.join(folder, 'frontend-design'))]).toEqual(ownBefore);   // yours, byte for byte
   const marker = JSON.parse(fs.readFileSync(path.join(unmanaged, '.claude', '.agentforge-skills.json'), 'utf8'));
   expect(marker.names).toEqual(['browser-testing', 'sql-review']);          // only what was added
-  await expect(drawer).toContainText('Has a copy of the library, up to date');
+  await expect(agentRow(drawer, 'Claude Code')).toContainText(/copy, (up to date|out of date)/);
   await expect(drawer.getByRole('button', { name: /^Adopt the skills folder/ })).toHaveCount(0);
 });

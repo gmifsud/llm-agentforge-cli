@@ -23,6 +23,7 @@ const { buildVars, planProject } = require('../../src/application/project');
 const { applyPlan } = require('../../src/deployment/apply');
 const { planSetAside, applySetAside, planRestore, applyRestore } = require('../../src/application/set-aside');
 const { planAdopt } = require('../../src/application/adopt');
+const { planTidy, applyTidy, undoTidy, OP: TIDY_OP } = require('../../src/application/tidy');
 const { computeView } = require('../../src/deployment/build-view');
 const { discoverSkills } = require('../../src/discovery/discover-skills');
 const { createGit } = require('../../src/infra/git');
@@ -36,10 +37,20 @@ const { createHash } = require('node:crypto');
 const idFor = (...values) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 /** Steps whose failure never cancels the others: updating one source, or asking one tool. */
 const INDEPENDENT = new Set(['source.fetch', 'project.verify']);
-const KINDS = ['source.attach', 'source.detach', 'source.fetch', 'library.prefer', 'library.keep', 'library.unkeep', 'library.rekeep', 'library.order', 'library.rebuild', 'project.add', 'project.forget', 'project.wire', 'project.verify', 'set.save', 'set.remove', 'skill.setaside', 'skill.restore', 'project.adopt'];
+const KINDS = ['source.attach', 'source.detach', 'source.fetch', 'library.prefer', 'library.keep', 'library.unkeep', 'library.rekeep', 'library.order', 'library.rebuild', 'project.add', 'project.forget', 'project.wire', 'project.verify', 'set.save', 'set.remove', 'skill.setaside', 'skill.restore', 'project.adopt', 'user.link', 'tidy.apply', 'tidy.undo'];
+/** The file tidy.js writes into each folder of paths.tidiedDir (its MANIFEST constant). */
+const TIDY_MANIFEST = 'manifest.json';
+/** Most names a tidy line spells out. A longer list is only counted. */
+const MAX_NAMES = 20;
+/** The core's refusal code when no user-level folder is managed, and the sentence the tray looks for (store.ts HOME_NOT_MANAGED). */
+const TIDY_NO_USER_LEVEL = 'TIDY_NO_USER_LEVEL';
+const HOME_NOT_MANAGED = 'The home folder is not managed yet.';
 const LINK_TYPES = ['auto', 'junction', 'symlink', 'copy'];
 const list = (names, max = 6) => names.length <= max ? names.join(', ') : `${names.slice(0, max).join(', ')} and ${names.length - max} more`;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** ": a, b" for up to MAX_NAMES names, nothing for more (the line already says how many). */
+const spelled = (names) => (names.length && names.length <= MAX_NAMES ? `: ${names.join(', ')}` : '');
+const driveOf = (p) => { const m = /^([a-z]):/i.exec(path.resolve(p)); return m ? m[1].toUpperCase() : null; };
 
 function bad(message) { return new ReadError(ERROR.INVALID, message, 400); }
 function str(value, field, { optional = false, max = 2048 } = {}) {
@@ -658,6 +669,154 @@ class WriteService {
         return { lines: [...lines, ...(hints.length ? [{ tone: 'note', text: 'To use them in a session that is already open:' }, ...hints] : [])] };
       } };
   }
+
+  /**
+   * Wire one agent's skills folder in the home folder, the one every project of that agent reads. Only `target` and
+   * `set` are read. Whatever else the request carries (a force, a no-preserve, a path) is dropped, so a stray field
+   * cannot replace the folder: it is always merged into, and what is there is kept.
+   */
+  user_link(args) {
+    const target = str(args.target, 'Agent', { max: 64 });
+    if (!TARGETS[target]) throw bad(`Choose an agent: ${Object.keys(TARGETS).join(', ')}.`);
+    const setName = args.set === undefined || args.set === null ? null : str(args.set, 'Set', { max: 64 });
+    const home = this.paths.homedir;
+    localPath(home);
+    const lines = [], conflicts = [];
+    let library = this.paths.mergedSkills, label = 'the library';
+    if (setName) {
+      label = `the set ${setName}`;
+      try { library = setsApp.viewForLink(this.paths, setName); }
+      catch (e) { if (e instanceof AgentforgeError) { library = null; conflicts.push(e.message); } else throw e; }
+    } else if (inspectDestination(library).kind !== 'directory') {
+      library = null;
+      conflicts.push('The library has not been built yet. Rebuild the library first.');
+    }
+    const [plan] = library ? planProject({
+      projectRoot: home, targetSelector: [target], vars: buildVars({ projectRoot: home, env: {} }), templatesDir: this.paths.templatesDir,
+      vaultRoot: library, linkType: 'auto', preserve: true, force: false, platform: process.platform, withDoc: false, gitignore: false,
+    }) : [];
+    if (plan) {
+      for (const a of plan.actions) lines.push(describeAction(a, home, library, this.primary(), label));
+      for (const n of plan.notes) lines.push({ tone: 'note', text: `${target}: ${humanNote(n, label)}` });
+      for (const c of plan.conflicts) conflicts.push(`${target}: ${humanConflict(c, false, true)}`);
+      if (!setName) lines.push({ tone: 'warn', text: `Every session of ${TOOL_NAMES[target] || target} will carry the whole library, every description of it, and most will not fit. A set holds fewer.` });
+      if (!lines.some(l => l.tone !== 'note' && l.tone !== 'warn')) lines.push({ tone: 'note', text: 'Already wired. Nothing to change.' });
+    }
+    return { title: `Wire ${TOOL_NAMES[target] || target} in your home folder`, lines, conflicts, ok: conflicts.length === 0, args: { target, set: setName },
+      // apply() re-plans through describe(); applyPlan re-checks every precondition.
+      run: () => {
+        if (plan && plan.conflicts.length === 0) applyPlan(plan);
+        const hint = RELOAD[target];
+        return { lines: [...lines, ...(hint ? [{ tone: 'note', text: 'To use them in a session that is already open:' }, { tone: 'note', text: hint }] : [])] };
+      } };
+  }
+
+  // ─── tidy ──────────────────────────────────────────────────────────────────
+  /**
+   * Tidy one agent's skills folders across the worktrees of a project's repository. Only `projectId` and `target` are
+   * read: edited skills are never included, and a plan sent with the request is ignored. Preview and apply each plan
+   * afresh from the disk; apply hands that fresh plan to the core.
+   */
+  tidy_apply(args) {
+    const p = this.project(str(args.projectId, 'Project', { max: 64 }));
+    const target = str(args.target, 'Agent', { max: 32 });
+    if (!TARGETS[target]) throw bad(`Choose an agent: ${Object.keys(TARGETS).join(', ')}.`);
+    const title = `Tidy the worktrees of ${p.name}`;
+    const planNow = () => planTidy({ paths: this.paths, env: this.env, projectRoot: p.path, git: this.git, targetSelector: target, includeEdited: false });
+    let plan;
+    try { plan = planNow(); }
+    catch (e) {
+      // Not a repository with other worktrees, or no user-level folder to read the skills from: a reason, not a failure.
+      if (e instanceof AgentforgeError) return { title, lines: [], conflicts: [e.code === TIDY_NO_USER_LEVEL ? `${HOME_NOT_MANAGED} Wire ${TOOL_NAMES[target] || target} in your home folder first.` : e.message], ok: false, args: { projectId: p.id, target }, run: () => {} };
+      throw e;
+    }
+    const lines = [], conflicts = [];
+    const tidied = this.paths.tidiedDir;
+    const withItems = (op) => plan.rows.map(r => ({ row: r, items: r.items.filter(i => i.op === op) })).filter(x => x.items.length);
+
+    const links = withItems(TIDY_OP.REMOVE_LINK).map(x => path.basename(x.row.path));
+    if (links.length) {
+      lines.push({ tone: 'remove', text: `Unlink the ${target} skills folder in ${plural(links.length, 'worktree')}${spelled(links)}` });
+      lines.push({ tone: 'note', text: 'Only the link goes. The folder it points to is not touched.' });
+    }
+    const moves = withItems(TIDY_OP.MOVE).flatMap(x => x.items);
+    if (moves.length) {
+      const names = [...new Set(moves.flatMap(i => i.names))].sort();
+      const whys = [...new Set(moves.map(i => i.why))];
+      lines.push({ tone: 'change', text: `Move ${plural(plan.totals.moved, 'skill folder')} out of the worktrees into ${tidied} (${whys.join('; ')})${spelled(names)}` });
+    }
+    const leaves = new Map();
+    for (const item of withItems(TIDY_OP.LEAVE).flatMap(x => x.items)) leaves.set(item.reason, [...(leaves.get(item.reason) || []), ...item.names]);
+    for (const [reason, names] of leaves) lines.push({ tone: 'note', text: `Leave ${plural(names.length, 'entry', 'entries')} alone, ${reason}${spelled([...new Set(names)].sort())}` });
+    for (const r of plan.rows) if (r.note) lines.push({ tone: 'note', text: `${path.basename(r.path)}: ${r.note}` });
+
+    const empty = !links.length && !moves.length;
+    if (empty) lines.unshift({ tone: 'note', text: 'There is nothing to tidy: no worktree has a skills folder that agentforge can prove is its own. Applying changes nothing and records nothing.' });
+    else {
+      const user = Object.values(plan.userLevel).find(u => u.ok);
+      if (user) lines.push({ tone: 'note', text: `The skills still come from ${user.folder} (a ${user.kind}), which every project of this agent reads.` });
+      lines.push({ tone: 'note', text: `Nothing is deleted. Undo puts every link and folder back exactly, from the record kept in ${tidied}.` });
+      const [from, to] = [driveOf(p.path), driveOf(tidied)];
+      if (moves.length && from && to && from !== to) lines.push({ tone: 'warn', text: `${p.path} is on drive ${from}: and ${tidied} is on drive ${to}:, so the moves copy across drives and take longer.` });
+    }
+
+    return { title, lines, conflicts, ok: conflicts.length === 0, args: { projectId: p.id, target },
+      run: () => {
+        contained(this.paths.homedir, tidied);
+        const fresh = planNow();
+        // An empty tidy writes no manifest, so it can never become `last` and hide a real one from undo.
+        if (!fresh.totals.removeLinks && !fresh.totals.moved) return { lines: [{ tone: 'note', text: 'There is nothing to tidy. Nothing was changed or recorded.' }] };
+        const done = applyTidy({ paths: this.paths, plan: fresh });
+        return { lines: [
+          { tone: 'change', text: `Tidied ${plural(fresh.totals.removeLinks, 'link')} and ${plural(fresh.totals.moved, 'skill folder')}` },
+          { tone: 'note', text: `Undo with the tidy ${done.id}.` },
+        ] };
+      } };
+  }
+
+  /**
+   * Put back what a tidy took. The preview reads the record in paths.tidiedDir itself; it never calls the core's undo.
+   * `last` is the last folder, in sort order, that holds a manifest. Only `id` is read, and `last` stays `last` in the
+   * args: the preview says which tidy it means now, but apply resolves it again.
+   */
+  tidy_undo(args) {
+    const id = args.id === undefined || args.id === null || args.id === '' ? 'last' : str(args.id, 'Tidy', { max: 128 });
+    const dir = this.paths.tidiedDir;
+    contained(this.paths.homedir, dir);
+    const title = id === 'last' ? 'Undo the last tidy' : `Undo the tidy ${id}`;
+    const stop = (conflict) => ({ title, lines: [], conflicts: [conflict], ok: false, args: { id }, run: () => {} });
+    let name = id;
+    if (id === 'last') {
+      const all = fs.existsSync(dir) ? fs.readdirSync(dir).filter(d => fs.existsSync(path.join(dir, d, TIDY_MANIFEST))).sort() : [];
+      if (!all.length) return stop('There is no tidy to undo.');
+      name = all[all.length - 1];
+    }
+    if (/[\\/]/.test(name) || name === '..' || name === '.') return stop(`"${name}" is not a tidy id.`);
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(path.join(dir, name, TIDY_MANIFEST), 'utf8')); } catch { return stop(`There is no tidy called "${name}".`); }
+    if (manifest.status === 'undone') return stop(`Tidy ${manifest.id || name} was already undone.`);
+    const entries = Array.isArray(manifest.entries) ? manifest.entries : [];
+    const links = entries.filter(e => e.type === 'link').length;
+    const lines = [
+      ...(id === 'last' ? [{ tone: 'note', text: `The last tidy is ${manifest.id || name}. Applying undoes whichever tidy is the last one at that moment.` }] : []),
+      { tone: 'change', text: `Put back ${plural(links, 'link')} and ${plural(entries.length - links, 'skill folder')} that the tidy of ${manifest.repository || 'a repository'} took${manifest.at ? ` on ${manifest.at}` : ''}` },
+      { tone: 'note', text: 'Nothing is overwritten. If something is in a place now, the undo is refused and nothing changes.' },
+    ];
+    return { title, lines, conflicts: [], ok: true, args: { id },
+      // `last` stays `last`: the core resolves it again when this runs.
+      run: () => {
+        try {
+          const done = undoTidy({ paths: this.paths, id });
+          return { lines: [{ tone: 'change', text: `Put back ${plural(done.restored, 'thing')} from the tidy ${done.id}` }] };
+        } catch (e) {
+          // The core says nothing was changed and keeps the places that are taken in details; the person needs to see them.
+          if (e instanceof AgentforgeError && e.exitCode === 3 && Array.isArray(e.details) && e.details.length) {
+            throw refused(e.code, `${e.message} ${list(e.details.map(d => `${d.path}: ${d.reason}`), 3)}`);
+          }
+          throw e;
+        }
+      } };
+  }
 }
 
 const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', cursor: 'Cursor', antigravity: 'Antigravity' };
@@ -701,9 +860,12 @@ function humanNote(n, label = 'the library') {
     .replace(/is shared with (\w+) and planned there/, 'is the same folder as $1; set up once')
     .replace(/: copy is up to date/, ' is a copy and is up to date');
 }
-function humanConflict(c, repoint) {
+function humanConflict(c, repoint, home = false) {
   const r = c.reason || String(c);
-  if (/another source|broken link/.test(r)) return repoint ? r : `${rel('', c.path)} points somewhere else. Use Repoint to link it to the library instead.`;
+  if (/another source|broken link/.test(r)) {
+    if (home) return `${rel('', c.path)} points somewhere else. This step left the home folder as it is.`;
+    return repoint ? r : `${rel('', c.path)} points somewhere else. Use Repoint to link it to the library instead.`;
+  }
   if (/a file is in the way/.test(r)) return `${c.path} is a file. Move it aside first.`;
   return r;
 }

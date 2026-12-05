@@ -2,8 +2,8 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { savedChangesPreference, saveChangesPreference } from './changes-presentation';
-import type { Catalog, Context, SetRule, SkillDocument, Change, ChangeKind, ChangePreview, ChangeResult, ApplyResponse, Source, Suggestion, SuggestResponse, TargetReport, Skill, Collision, KeptIssue, SkillComparison } from '../../../contracts';
-export type { Catalog, Context, Skill, KeptIssue, SetRule, SetInfo, Shadow, SetAsideItem, Adoptable, Source, ProjectReport, TargetReport, Change, ChangePreview, ChangeResult, Feeds, Collision, SkillComparison, Suggestion, DiffHunk, LintFinding } from '../../../contracts';
+import type { Catalog, Context, SetRule, SkillDocument, Change, ChangeKind, ChangePreview, ChangeResult, ApplyResponse, Source, Suggestion, SuggestResponse, TargetReport, Skill, Collision, KeptIssue, SkillComparison, WorktreeReport, Explanation, SetSuggestion } from '../../../contracts';
+export type { Catalog, Context, Skill, KeptIssue, SetRule, SetInfo, Shadow, SetAsideItem, Adoptable, Source, ProjectReport, TargetReport, Change, ChangePreview, ChangeResult, Feeds, Collision, SkillComparison, Suggestion, DiffHunk, LintFinding, WorktreeReport, Explanation, ExplainStep, SetSuggestion } from '../../../contracts';
 
 export const PAGE_SIZE = 50;
 const API = '/api/v1';
@@ -14,8 +14,11 @@ function message(error: any): string { return error?.error?.error?.message || 'T
 /** Pipeline order: sources change first, then the library, then projects. */
 const STAGE: Record<ChangeKind, number> = {
   'source.attach': 0, 'source.detach': 0, 'library.prefer': 0, 'library.keep': 0, 'library.unkeep': 0, 'library.rekeep': 0, 'library.order': 0, 'source.fetch': 1,
-  'library.rebuild': 2, 'set.save': 2, 'set.remove': 3, 'project.add': 3, 'project.forget': 3, 'skill.setaside': 3, 'skill.restore': 3, 'project.wire': 4, 'project.adopt': 4, 'project.verify': 5,
+  'library.rebuild': 2, 'set.save': 2, 'set.remove': 3, 'project.add': 3, 'project.forget': 3, 'skill.setaside': 3, 'skill.restore': 3, 'project.wire': 4, 'project.adopt': 4, 'user.link': 4, 'project.verify': 5, 'tidy.apply': 5, 'tidy.undo': 5,
 };
+
+/** The server's refusal of a tidy while the home folder is not managed yet (write-service.js HOME_NOT_MANAGED). */
+const HOME_NOT_MANAGED = /home folder is not managed yet/i;
 
 /** Steps that stand alone, as on the server: a fetch or a check that cannot be made does not cancel the others. */
 const INDEPENDENT = new Set<ChangeKind>(['source.fetch', 'project.verify']);
@@ -324,6 +327,17 @@ export class Store {
   skillById(id: string) { return this.catalog()?.skills.find(x => x.id === id) || null; }
 
   private get<T>(path: string) { return firstValueFrom(this.http.get<T>(API + path, { headers: READ })); }
+  /** How each worktree of a project's repository wires its agents. Read when a project is opened; null when there is nothing to compare. */
+  worktrees(projectId: string) { return this.get<WorktreeReport | null>(`/projects/${projectId}/worktrees`); }
+  /** Why a skill does or does not reach one agent in a project. Asked for on demand; nothing is written. */
+  explain(projectId: string, target: string, skill: string) {
+    return this.get<Explanation>(`/projects/${projectId}/explain?target=${encodeURIComponent(target)}&skill=${encodeURIComponent(skill)}`);
+  }
+  /** A starter set from the categories preferred, or just the categories when none are. A read: nothing is written. The name is left out so the server's default stands. */
+  suggestSet(prefer: string[]) {
+    const query = prefer.map(p => `prefer=${encodeURIComponent(p)}`).join('&');
+    return this.get<SetSuggestion>(`/set-suggest${query ? '?' + query : ''}`);
+  }
   private post<T>(path: string, body: unknown) { return firstValueFrom(this.http.post<T>(API + path, body, { headers: WRITE })); }
 
   async start() { if (!this.context()) await this.refresh(); }
@@ -389,10 +403,11 @@ export class Store {
     return items.map((item, i) => {
       const before = items.slice(0, i);
       const deferred = item.change.kind === 'library.rebuild' ? before.length > 0
-        : item.change.kind === 'project.wire' ? before.some(b => ['library.rebuild', 'set.save'].includes(b.change.kind))
+        : item.change.kind === 'project.wire' || item.change.kind === 'user.link' ? before.some(b => ['library.rebuild', 'set.save'].includes(b.change.kind))
         : item.change.kind === 'source.fetch' ? before.some(b => b.change.kind === 'source.attach')
         : item.change.kind === 'project.adopt' ? before.some(b => b.change.kind === 'library.rebuild')
         : item.change.kind === 'project.verify' ? before.some(b => ['project.wire', 'library.rebuild'].includes(b.change.kind))
+        : item.change.kind === 'tidy.apply' ? before.some(b => b.change.kind === 'user.link' && b.change.args?.['target'] === item.change.args?.['target'])
         : false;
       return { ...item, deferred };
     });
@@ -402,6 +417,8 @@ export class Store {
     if (item.error) return false;
     if (!item.preview) return false;
     if (item.preview.ok) return true;
+    // A tidy refused only because the home folder is not managed yet waits for the home link queued before it.
+    if (item.change.kind === 'tidy.apply') return item.deferred && item.preview.conflicts.every(c => HOME_NOT_MANAGED.test(c));
     // Waiting on an earlier queued step (a library a rebuild will create, a source an attach will add) is not a block.
     return item.deferred && item.preview.conflicts.every(c => /library has not been built|No Git source called|has not been built yet|No set called|does not exist yet\. Wire the agent first/i.test(c));
   }
@@ -532,6 +549,15 @@ export class Store {
     if (!set) { this.wire(projectId, [id], { writeDocs: false, repoint: true }); return; }
     this.queue({ kind: 'project.wire', args: { projectId, targets: [id], writeDocs: false, link: 'auto', repoint: true, set } });
   }
+  /**
+   * Wire one agent's home skills folder (for every project that agent opens). set null means the whole library; the preview carries the
+   * warning for that, so it is not worded here. Carries nothing else: the server never replaces the home folder or writes .gitignore there.
+   */
+  linkUser(target: string, set: string | null) { this.queue({ kind: 'user.link', args: { target, set } }); }
+  /** Tidy one wired agent's skills folders in the project's other worktrees. Never deletes or moves an edited skill; the server plans it again when applied. */
+  tidy(projectId: string, target: string) { this.queue({ kind: 'tidy.apply', args: { projectId, target } }); }
+  /** Undo a tidy: the last one, or the one with this id. */
+  undoTidy(id = 'last') { this.queue({ kind: 'tidy.undo', args: { id } }); }
   /** Move a personal skill that hides a library one out of the way. Nothing is deleted. */
   setAside(tool: string, name: string) { this.queue({ kind: 'skill.setaside', args: { tool, name } }); }
   /** Put a set-aside skill back where it came from. */

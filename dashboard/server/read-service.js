@@ -4,10 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { createHash, randomUUID } = require('node:crypto');
-const { createPaths, loadConfig, loadRegistry, resolvePrimarySource, resolveDeployRoot } = require('../../src/infra/paths');
+const { createPaths, loadConfig, loadRegistry, resolvePrimarySource, resolveDeployRoot, registeredSources } = require('../../src/infra/paths');
 const { sourceRootFor } = require('../../src/application/sources');
 const { discoverSkills } = require('../../src/discovery/discover-skills');
 const { computeView } = require('../../src/deployment/build-view');
+const { planAdaptation } = require('../../src/application/adapt');
 const { distinctOthers } = require('../../src/domain/kept');
 const { inspectProject } = require('../../src/application/project');
 const { TARGETS } = require('../../src/domain/targets');
@@ -23,6 +24,13 @@ const { diffLines } = require('../../src/discovery/text-diff');
 const { copyState, readMarker } = require('../../src/deployment/copy-state');
 const { listSetAside } = require('../../src/application/set-aside');
 const { classifyFolder } = require('../../src/application/adopt');
+const { describeWirings, listSkillNames } = require('../../src/application/wiring');
+const { WIRING } = require('../../src/domain/wiring');
+const { inspectRepo } = require('../../src/application/worktrees');
+const { createGit } = require('../../src/infra/git');
+const { explainSkill } = require('../../src/application/explain');
+const { suggestSet } = require('../../src/application/suggest-set');
+const { AgentforgeError } = require('../../src/domain/errors');
 
 const COMPARE_LIMITS = Object.freeze({ maxFiles: 500, maxBytes: 5 * 1024 * 1024 });
 const RUNS_CODE = /\.(sh|bash|ps1|psm1|bat|cmd|py|js|mjs|cjs|ts|rb|pl|exe)$/i;
@@ -149,7 +157,8 @@ function revision(root) {
 }
 
 class ReadService {
-  constructor({ homedir = os.homedir(), projects = [process.cwd()], vault, env = process.env } = {}) {
+  constructor({ homedir = os.homedir(), projects = [process.cwd()], vault, env = process.env, git = createGit() } = {}) {
+    this.git = git;   // only worktrees() uses it; refresh() never does
     this.paths = createPaths({ homedir, scriptDir: path.resolve(__dirname, '../..') });
     this.env = { AGENTFORGE_VAULT_ROOT: env.AGENTFORGE_VAULT_ROOT };
     this.vault = vault;
@@ -266,7 +275,7 @@ class ReadService {
       }
       if (skills.length > LIMITS.candidates) throw new ReadError(ERROR.LIMIT, `Catalogue exceeds ${LIMITS.candidates} candidates.`);
     }
-    let winnerIds = [], collisions = [], keptIssues = [], library = null, health = null, sourceOrder = [], sinceLastBuild = null;
+    let winnerIds = [], collisions = [], keptIssues = [], library = null, health = null, sourceOrder = [], sinceLastBuild = null, builtView = null, notAdapted = [];
     const preferences = this.config.preferences && typeof this.config.preferences === 'object' ? this.config.preferences : {};
     // A missing source cannot be treated as an intentionally empty contribution.
     const mergeAvailable = sources.every(s => s.state === 'available');
@@ -276,7 +285,13 @@ class ReadService {
         kept: this.config.kept || [], keptDir: this.paths.keptDir,
         discover: (root, opts) => observations.get((opts?.manifest === false ? sources[0] : sources.find(s => s.kind !== 'primary' && s.root === root)).id),
       });
+      // As repo sync does: a prompt-only Nodus skill is adapted, one that needs the Nodus app is left out of the library.
+      // Replaced on this same view, so what is counted from it below (the library diff, the vault gap) agrees with the command line.
+      const adaptation = planAdaptation(view.entries);
+      view.entries = adaptation.entries;
+      builtView = view;
       const byName = k => (k === 'vault' ? sources[0] : sources.find(s => s.kind !== 'primary' && s.name === k));
+      notAdapted = adaptation.notAdapted.map(n => ({ name: n.name, sourceId: byName(n.source)?.id ?? null, needs: n.needs }));
       // A kept copy is a skill of its own: its folder once built, the original's folder until then.
       for (const row of view.kept) {
         const originalSource = byName(row.from.source);
@@ -292,11 +307,24 @@ class ReadService {
           ? { ...skill, root: this.paths.keptDir, directory: row.absolutePath, physicalRoot: localPath(this.paths.keptDir) }
           : { ...skill, root: originalDoc.root, directory: originalDoc.directory, physicalRoot: originalDoc.physicalRoot });
       }
+      const adaptedCopies = [];   // adapted skills whose own folder exists; their documents and entries move there once the clashes are read
+      const adaptedEntry = new Map();   // winner id -> its adapted entry, for the category and description the copy will have
+      const unbuiltAdapted = new Set();   // adapted winners whose copy is not built: their source has no frontmatter on purpose
       winnerIds = view.entries.map(e => {
         if (e.kept) return idFor('kept', e.name);
         const winner = skills.find(s => !s.kept && s.name === e.name && documents.get(s.id).directory === e.absolutePath &&
           (s.sourceId === sources[0].id ? e.source === 'vault' : sources.find(x => x.id === s.sourceId).name === e.source));
         if (!winner) throw new ReadError(ERROR.CHANGED, 'Sources changed during the merge observation. Refresh again.', 409);
+        if (e.adapted) {
+          // Only looked at: nothing here writes the adapted folder, so a copy that has not been built is reported as such.
+          const directory = path.join(this.paths.adaptedDir, e.name);
+          let built = false;
+          try { built = fs.lstatSync(directory).isDirectory(); } catch { /* not built yet */ }
+          winner.adapted = { built };
+          if (built) adaptedCopies.push({ id: winner.id, directory, entry: e });
+          else unbuiltAdapted.add(winner.id);
+          adaptedEntry.set(winner.id, e);
+        }
         return winner.id;
       });
       // The primary vault is identified by its flag, never by the name "vault", which an old registry entry may also carry.
@@ -318,6 +346,8 @@ class ReadService {
         const found = clash.candidates.map(c => ({ c, skill: skillFor(c) })).filter(x => x.skill);
         const winner = found.find(x => x.c.winner);
         if (!winner || found.length < 2) continue;
+        // The winner was left out of the library (it needs the Nodus app), so the library holds nothing of this name to decide.
+        if (!winnerIds.includes(winner.skill.id)) continue;
         for (const x of found) x.skill.digest = x.c.digest;
         const others = found.filter(x => x !== winner);
         const prefKey = Object.keys(preferences).find(k => nameKey(k) === nameKey(clash.name));
@@ -333,6 +363,12 @@ class ReadService {
           ...resolution(clash),
         });
       }
+      // The clashes above are matched by each copy's original folder; from here a built adapted copy is read from its own.
+      // The library diff and the lock snapshot below see the copy's folder too, as after `repo sync`; nothing is written.
+      for (const { id, directory, entry } of adaptedCopies) {
+        documents.set(id, { ...documents.get(id), root: this.paths.adaptedDir, directory, physicalRoot: localPath(this.paths.adaptedDir) });
+        entry.absolutePath = directory;
+      }
       keptIssues = [
         ...view.kept.filter(k => k.stale).map(k => ({ ...k, kind: 'stale' })),
         ...view.keptMissing.map(k => ({ ...k, kind: 'missing' })),
@@ -344,8 +380,18 @@ class ReadService {
       const linted = winnerIds.map(id => ({ id, ...lintSkill(documents.get(id).directory), ...(keptName.has(id) ? { name: keptName.get(id) } : {}) }));
       // What the set editor needs about each skill in the library: its own category, and how long its description is.
       const byId = new Map(skills.map(s => [s.id, s]));
-      for (const l of linted) { const sk = byId.get(l.id); if (sk) { sk.category = l.category || ''; sk.descriptionChars = (l.description || '').length; } }
-      const findings = linted.flatMap(l => l.findings.map(f => ({ skillId: l.id, skill: l.name, ...f })));
+      // An adapted skill is counted as its copy will be, built or not, as the command line does (src/application/sets.js).
+      for (const l of linted) {
+        const sk = byId.get(l.id);
+        if (!sk) continue;
+        const a = adaptedEntry.get(l.id);
+        sk.category = (a && a.adaptedCategory) || l.category || '';
+        sk.descriptionChars = ((a && a.adaptedDescription) || l.description || '').length;
+      }
+      // An unbuilt copy is linted from its source, which has no frontmatter by design; the copy is linted once it exists.
+      const findings = linted.flatMap(l => l.findings
+        .filter(f => !(f.code === 'NO_FRONTMATTER' && unbuiltAdapted.has(l.id)))
+        .map(f => ({ skillId: l.id, skill: l.name, ...f })));
       const counts = { error: 0, warn: 0, info: 0 };
       for (const f of findings) counts[f.severity]++;
       health = {
@@ -393,13 +439,21 @@ class ReadService {
     }
     // The library is the same for every project, so it is scanned once per read. The map lives only for this read.
     const libraryScan = new Map();
+    const registered = sources.some(s => s.kind !== 'primary');
     const projects = this.projects.map(p => {
-      try { return this.project(p.id, context, libraryScan); }
+      try { return this.project(p.id, context, libraryScan, registered); }
       catch (e) { return { project: p, readAt: new Date().toISOString(), deployment: context.deployment, targets: [], state: 'unreadable', warnings: [e instanceof ReadError ? e.message : 'Project could not be inspected.'] }; }
     });
+    // What a link to the vault leaves out: library skills the vault lacks. Counted from the view already built; the names stay off the catalogue.
+    let vaultGap = null;
+    if (builtView && projects.some(p => p.targets.some(t => t.wiring.kind === WIRING.VAULT_LINK))) {
+      const vaultNames = new Set(listSkillNames(context.primaryRoot).map(nameKey));
+      const missing = builtView.entries.filter(e => !vaultNames.has(nameKey(e.name)));
+      if (missing.length > 0) vaultGap = { skills: missing.length, sources: new Set(missing.map(e => e.source)).size };
+    }
     const catalog = { generation: randomUUID(), startedAt, completedAt: new Date().toISOString(),
       status: sources.some(s => s.state !== 'available') || rejected.length ? 'partial' : 'complete',
-      sources, skills, winnerIds, collisions, keptIssues, rejected, warnings, mergeAvailable, library, projects, health, sourceOrder, sinceLastBuild, sets: storedSets, setAside,
+      sources, skills, winnerIds, collisions, keptIssues, rejected, warnings, mergeAvailable, library, projects, health, sourceOrder, sinceLastBuild, sets: storedSets, setAside, vaultGap, notAdapted,
       sourceOrderExplicit: Array.isArray(this.config.sourcePriority) && this.config.sourcePriority.length > 0 };
     this.documents = documents; this.catalog = catalog; this.stale = false;
     return catalog;
@@ -468,7 +522,8 @@ class ReadService {
     }
   }
 
-  project(id, context, libraryScan) {
+  /** `registered`: whether any source is registered. refresh() passes what it already knows; a lone call asks the registry. */
+  project(id, context, libraryScan, registered) {
     const { deployment, primaryRoot } = context || this.context();
     const project = this.projects.find(p => p.id === id);
     if (!project) throw new ReadError(ERROR.NOT_FOUND, 'Project not configured for this session.', 404);
@@ -491,6 +546,8 @@ class ReadService {
     const libraryState = availability(deployment.root);
     if (libraryState !== 'available') result.warnings.push('Effective skill library is missing or unreadable.');
     const report = inspectProject({ projectRoot: project.path, vaultRoot: deployment.root, checkRead: localPath, scan: libraryScan });
+    if (registered === undefined) { try { registered = registeredSources(this.paths) > 0; } catch { registered = false; } }
+    const wirings = describeWirings({ report, paths: this.paths, primaryRoot, libraryRoot: deployment.root, registered });
     result.targets = report.targets.map(t => {
       let docExists = false;
       try { docExists = fs.statSync(path.join(project.path, t.doc)).isFile(); } catch { /* absence is reported */ }
@@ -520,13 +577,92 @@ class ReadService {
       // What the tool itself last reported, and whether the folder has changed since.
       const stored = verificationFor(verifications, project.path, t.id);
       const verification = stored ? { level: stored.level, tool: stored.tool, detail: stored.detail, at: stored.at, stale: stored.basis !== skillsBasis(path.join(project.path, t.dir)) } : null;
-      return { id: t.id, dir: t.dir, doc: t.doc, docExists, optIn: Boolean(t.optIn), copy, adoptable, verification,
+      const { kind, mark, summary, fix } = wirings[t.id];
+      return { id: t.id, dir: t.dir, doc: t.doc, docExists, optIn: Boolean(t.optIn), copy, adoptable, verification, wiring: { kind, mark, summary, fix },
         kind: t.link.kind, health: readable ? t.linkHealth : 'unreadable', resolvedTarget: t.link.resolvedTarget || null, feeds, set: setName,
         entries: t.link.kind === 'directory' ? t.link.entries.length : null,
         match: t.link.kind === 'link' && !t.link.broken && readable && libraryState === 'available'
           ? (samePath(t.link.resolvedTarget, deployment.root) ? 'matches' : 'differs') : 'unknown' };
     });
     return result;
+  }
+
+  /**
+   * How every worktree of this project's repository wires its agents' skills. Asked for when a project is opened, never by refresh():
+   * it runs git and reads each worktree. Null when the project is not in a repository, has no other worktree, or cannot be read here.
+   * @returns {import('../contracts').WorktreeReport | null}
+   */
+  worktrees(id) {
+    this.context();   // validates the configuration and re-reads the project list, as project() does
+    const project = this.projects.find(p => p.id === id);
+    if (!project) throw new ReadError(ERROR.NOT_FOUND, 'Project not configured for this session.', 404);
+    if (!project.local) return null;
+    let state;
+    try { state = availability(project.path); } catch { state = 'unreadable'; }
+    if (state !== 'available') return null;
+    try { return inspectRepo({ paths: this.paths, env: this.env, projectRoot: project.path, git: this.git, cliVault: this.vault }); }
+    catch (e) {
+      if (e instanceof ReadError) throw e;
+      throw new ReadError(ERROR.UNAVAILABLE, 'Worktrees could not be inspected.');
+    }
+  }
+
+  /**
+   * Why `skill` does or does not reach one agent in this project: the CLI's `explain`, unchanged. Asked for on demand, never by refresh().
+   * Nothing is written. A missing or malformed target or skill, and a usage error from the core, are 400s.
+   * @returns {import('../contracts').Explanation}
+   */
+  explain(id, target, skill) {
+    this.context();   // validates the configuration and re-reads the project list, as project() does
+    const project = this.projects.find(p => p.id === id);
+    if (!project) throw new ReadError(ERROR.NOT_FOUND, 'Project not configured for this session.', 404);
+    if (typeof target !== 'string' || !target || typeof skill !== 'string' || !skill) {
+      throw new ReadError(ERROR.INVALID, 'Name one agent with target and a skill with skill.', 400);
+    }
+    if (!project.local) throw new ReadError(ERROR.BOUNDARY, 'Network and WSL folders are outside this local session.', 403);
+    let state;
+    try { state = availability(project.path); } catch { state = 'unreadable'; }
+    if (state !== 'available') throw new ReadError(ERROR.UNAVAILABLE, state === 'missing' ? 'This folder no longer exists.' : 'This folder could not be read.');
+    // The core follows the agents' links and reads every source; check their local boundaries first, as project() and refresh() do.
+    for (const t of Object.values(TARGETS)) {
+      localPath(path.join(project.path, t.dir, 'skills'));
+      localPath(path.join(project.path, t.doc));
+    }
+    try {
+      contained(this.paths.homedir, this.paths.reposJson);
+      for (const repo of loadRegistry(this.paths).repositories) localPath(sourceRootFor(this.paths, repo));
+      localPath(this.paths.mergedSkills);
+    } catch (e) { throw this.configError(e); }
+    // A --vault session names its vault as the CLI's --vault would; the core takes it through the environment.
+    const env = this.vault ? { ...this.env, AGENTFORGE_VAULT_ROOT: path.resolve(this.vault) } : this.env;
+    try { return explainSkill({ paths: this.paths, env, projectRoot: project.path, target, skill }); }
+    catch (e) {
+      if (e instanceof AgentforgeError && e.code === 'USAGE') throw new ReadError(ERROR.INVALID, e.message, 400);
+      throw e;
+    }
+  }
+
+  /**
+   * A starter set that fits the listing budget, from the CLI's `suggestSet`, unchanged. Asked for on demand, never by refresh().
+   * Nothing is written: `proposal.command` is the argv of `set create`, which the editor shows and does not run.
+   * The configured listing budget applies; the request cannot set one.
+   * @param {{ name: string, preferred: string[] }} request
+   */
+  suggestSetFor({ name, preferred }) {
+    this.context();   // validates the configuration, as explain() does
+    // The core reads every registered source; check their local boundaries first, as explain() and refresh() do.
+    try {
+      contained(this.paths.homedir, this.paths.reposJson);
+      for (const repo of loadRegistry(this.paths).repositories) localPath(sourceRootFor(this.paths, repo));
+      localPath(this.paths.mergedSkills);
+    } catch (e) { throw this.configError(e); }
+    // A --vault session names its vault as the CLI's --vault would; the core takes it through the environment.
+    const env = this.vault ? { ...this.env, AGENTFORGE_VAULT_ROOT: path.resolve(this.vault) } : this.env;
+    try { return suggestSet({ paths: this.paths, env, preferred, name }); }
+    catch (e) {
+      if (e instanceof AgentforgeError && e.code === 'USAGE') throw new ReadError(ERROR.INVALID, e.message, 400);
+      throw e;
+    }
   }
 }
 module.exports = { ReadService, localPath, contained, availability };

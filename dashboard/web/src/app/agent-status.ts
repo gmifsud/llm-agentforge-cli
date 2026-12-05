@@ -51,3 +51,6 @@ export function staleCopy(t: TargetReport) { return t.feeds === 'copy' && t.copy
 export function unwiredNames(report: ProjectReport, planned: (targetId: string) => boolean) {
   return report.targets.filter(t => t.feeds === 'none' && !t.optIn && !planned(t.id)).map(t => AGENTS[t.id]).join(', ');
 }
+
+/** True when a worktree besides this one has a skills folder for the agent. The count is of every worktree that has one, this one included. */
+export function hasOtherWorktreeFolder(folders: Record<string, number> | null | undefined, targetId: string) { return (folders?.[targetId] ?? 0) > 1; }

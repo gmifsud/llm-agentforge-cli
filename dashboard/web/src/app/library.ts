@@ -1,7 +1,9 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { DatePipe } from '@angular/common';
-import { RouterLink } from '@angular/router';
-import { Store, type Shadow, type Skill, type SkillView } from './store';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { AGENTS, Store, type Explanation, type Shadow, type Skill, type SkillView } from './store';
+import { explainAction, fixCommand } from './explain-fix';
 import { differenceText } from './skill-actions';
 import { SetAsideList } from './set-aside-list';
 import { ClashQueue } from './clash-queue';
@@ -59,6 +61,12 @@ const TOOL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', ge
             }
           </tbody>
         </table>
+        @if (leftOut().length) {
+          <section class="not-adapted" aria-label="Skills left out of the library">
+            <p>Left out, because only the Nodus app can run them:</p>
+            <ul>@for (n of leftOut(); track n.sourceId + '/' + n.name) { <li>{{ n.name }} (needs {{ n.needs.join(', ') }})</li> }</ul>
+          </section>
+        }
         @if (!s.visibleSkills().length) { <p class="empty">Nothing matches. Clear the search or choose another view.</p> }
         @if (s.pages() > 1) {
           <nav class="pager" aria-label="Pages">
@@ -81,6 +89,9 @@ const TOOL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', ge
           <h2>{{ skill.name }}</h2>
           <p class="muted">From {{ s.sourceName(skill.sourceId) }}. {{ s.reason(skill) }}.</p>
           <p class="path">{{ slash(skill.relativePath) }}/SKILL.md</p>
+          @if (skill.adapted; as a) {
+            <p class="fine adapted">{{ adaptedNote(a.built) }}</p>
+          }
           @if (s.collision(skill.id); as col) {
             <p>{{ col.candidateIds.length }} sources have a skill called {{ col.name }}.
               <a class="button quiet tiny" [routerLink]="['/compare', col.name]">Compare the copies</a></p>
@@ -112,6 +123,34 @@ const TOOL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', ge
               </ul>
             </section>
           }
+          <section class="explain" aria-label="Why this skill">
+            <div class="field">
+              <label for="explain-agent">Agent</label>
+              <select id="explain-agent" (change)="chooseAgent($any($event.target).value)" [disabled]="!explainProject()">
+                @for (t of explainAgents(); track t.id) { <option [value]="t.id" [selected]="t.id === explainAgent()">{{ t.name }}</option> }
+              </select>
+            </div>
+            <button type="button" class="quiet" (click)="explain(skill)" [disabled]="!explainProject() || !explainAgent() || explaining() || s.stale()">{{ explaining() ? 'Checking…' : 'Why this skill' }}</button>
+            @if (!explainProject()) { <p class="fine">Open a project in Fleet first.</p> }
+            @else { <p class="fine">Checks {{ explainProject()!.name }}. Nothing is changed.</p> }
+            @if (explainError(); as e) { <p class="notice fault" role="alert">{{ e }}</p> }
+            @if (explained(); as x) {
+              <h3>{{ x.verdict }}</h3>
+              <ol class="steps">
+                @for (step of x.steps; track step.id) {
+                  <li [attr.data-status]="step.status">
+                    <span class="tag" [class.runs]="step.status === 'lost'">{{ step.status }}</span> {{ step.summary }}
+                    @if (step.fix; as fix) {
+                      @if (action(fix) === 'rebuild') {
+                        @if (rebuildQueued()) { <span class="planned-note">Rebuild is in your changes</span> }
+                        @else { <button type="button" class="quiet tiny" (click)="s.rebuild()" [disabled]="s.applying()">Rebuild the library</button> }
+                      } @else { <code class="path">{{ command(fix) }}</code> }
+                    }
+                  </li>
+                }
+              </ol>
+            }
+          </section>
           <button type="button" class="primary" (click)="s.readDocument(skill.id)" [disabled]="s.reading() || s.stale()">{{ s.documentBusy() ? 'Opening…' : 'Read SKILL.md' }}</button>
           @if (s.documentError()) { <p class="notice fault" role="alert">{{ s.documentError() }}</p> }
           @if (s.document(); as doc) {
@@ -128,19 +167,75 @@ const TOOL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', ge
 ` })
 export class Library {
   s = inject(Store);
+  private query = toSignal(inject(ActivatedRoute).queryParamMap, { requireSync: true });
   detail = signal(!!this.s.skillId());
   view(value: SkillView) { this.s.view.set(value); this.s.page.set(0); }
-  select(id: string) { this.s.selectSkill(id); this.detail.set(true); }
+  select(id: string) { this.s.selectSkill(id); this.detail.set(true); this.explainRun++; this.explaining.set(false); this.explainError.set(null); this.explanation.set(null); }
   back() { this.detail.set(false); setTimeout(() => document.querySelector<HTMLButtonElement>(`[data-skill="${this.s.skillId()}"]`)?.focus()); }
   keptRows = computed(() => this.s.attention().filter(r => r.issue));
   /** Issues about this skill: it is the kept copy, or the original a kept copy was made from. */
   issuesFor(skill: Skill) {
     return (this.s.catalog()?.keptIssues || []).filter(i => (skill.kept ? i.name === skill.name : !!i.fromSourceId && i.fromSourceId === skill.sourceId && i.fromSkill.toLowerCase() === skill.name.toLowerCase()));
   }
+  /** Nodus skills the library leaves out, in name order. */
+  leftOut = computed(() => [...(this.s.catalog()?.notAdapted || [])].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.sourceId < b.sourceId ? -1 : a.sourceId > b.sourceId ? 1 : 0)));
+  adaptedNote(built: boolean) { return 'Adapted from the Nodus layout. The source was not edited.' + (built ? '' : ' The copy appears after the library is rebuilt.'); }
   slash(p: string) { return p.split('\\').join('/'); }
   problemCount() { const h = this.s.catalog()?.health; return h ? new Set([...h.findings.filter(f => f.severity !== 'info').map(f => f.skillId), ...h.shadows.map(x => x.skillId)]).size : 0; }
   toolName(t: string) { return TOOL[t] || t; }
   difference = differenceText;
+
+  // Why this skill: asked for on demand. The page writes nothing except the existing rebuild queue.
+  /** The open project: the one named by ?project=, else the only project in this session. */
+  explainProject = computed(() => {
+    const wanted = this.query().get('project'), c = this.s.context();
+    return (wanted && this.s.catalog()?.projects.find(p => p.project.id === wanted)?.project) || (c && c.projects.length === 1 ? c.projects[0] : null);
+  });
+  explainAgents = computed(() => {
+    const id = this.explainProject()?.id;
+    return (this.s.catalog()?.projects.find(p => p.project.id === id)?.targets || []).map(t => ({ id: t.id, name: AGENTS[t.id] || t.id }));
+  });
+  explainTarget = signal('');
+  explainAgent = computed(() => { const list = this.explainAgents(), t = this.explainTarget(); return list.some(a => a.id === t) ? t : list[0]?.id || ''; });
+  explaining = signal(false);
+  explainError = signal<string | null>(null);
+  private explanation = signal<{ skillId: string; projectId: string; target: string; result: Explanation } | null>(null);
+  private explainRun = 0;
+  private explainSeen = this.explainProject()?.id ?? '';
+  /** Another project drops the current verdict and error and ignores any request still on its way. */
+  private forgetOnProjectChange = effect(() => {
+    const id = this.explainProject()?.id ?? '';
+    untracked(() => {
+      if (id === this.explainSeen) return;
+      this.explainSeen = id;
+      this.explainRun++; this.explaining.set(false); this.explainError.set(null); this.explanation.set(null);
+    });
+  });
+  /** Shown only for the skill, project and agent it was asked about. */
+  explained = computed(() => {
+    const e = this.explanation();
+    return e && e.skillId === this.s.skillId() && e.projectId === this.explainProject()?.id && e.target === this.explainAgent() ? e.result : null;
+  });
+  action = explainAction;
+  command = fixCommand;
+  rebuildQueued = computed(() => this.s.pendingFor('library.rebuild', () => true).length > 0);
+  /** Choosing another agent drops the current explanation and ignores any request still on its way. */
+  chooseAgent(id: string) {
+    if (id === this.explainAgent()) return;
+    this.explainRun++; this.explaining.set(false); this.explainError.set(null); this.explanation.set(null);
+    this.explainTarget.set(id);
+  }
+  async explain(skill: Skill) {
+    const project = this.explainProject(), target = this.explainAgent(); if (!project || !target || this.explaining()) return;
+    const run = ++this.explainRun;
+    this.explaining.set(true); this.explainError.set(null); this.explanation.set(null);
+    try {
+      const result = await this.s.explain(project.id, target, skill.name);
+      if (run === this.explainRun && skill.id === this.s.skillId() && project.id === this.explainProject()?.id && target === this.explainAgent()) this.explanation.set({ skillId: skill.id, projectId: project.id, target, result });
+    } catch (e: any) {
+      if (run === this.explainRun && project.id === this.explainProject()?.id) this.explainError.set(e?.error?.error?.message || 'The dashboard server is not responding. Check it is still running, then refresh.');
+    } finally { if (run === this.explainRun) this.explaining.set(false); }
+  }
   plannedAside(sh: Shadow) { return this.s.pendingFor('skill.setaside', a => a['tool'] === sh.tool && a['name'] === sh.name).length > 0; }
   tools(list: string[]) { return list.map(t => this.toolName(t)).join(', '); }
   /** The message starts with the folder name, which the heading already shows. */

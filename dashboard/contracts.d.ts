@@ -16,6 +16,8 @@ export interface Skill {
   category?: string; descriptionChars?: number;
   /** Set on a kept copy: the skill it was kept from, its rule's description, and whether its own folder has been built yet. */
   kept?: { fromSkill: string; fromSourceId: string; stale: boolean; built: boolean; description: string };
+  /** Set on a Nodus-format prompt skill the library holds as an adapted copy. built: that copy exists yet (a library build makes it). */
+  adapted?: { built: boolean };
 }
 /** One rule of a set: select skills by name, name pattern, source or category; an exclude removes what it selects. */
 export interface SetRule { type: 'skill' | 'name' | 'source' | 'category'; value: string; exclude?: boolean }
@@ -60,7 +62,10 @@ export type Feeds = 'library' | 'set' | 'vault' | 'elsewhere' | 'broken' | 'copy
 /** What the tool itself last reported. stale = the skills folder has changed since it was asked. */
 export interface Verification { level: 'verified' | 'partial' | 'not-listed' | 'unreliable' | 'not-wired' | 'unavailable'; tool: string; detail: string; at: string; stale: boolean }
 export interface CopyInfo { state: 'fresh' | 'stale'; copiedAt: string | null }
+/** What doctor says of a skills folder: kind and mark are src/domain/wiring.js's WIRING and MARK. fix is the argv of the `link` command that mends it (never run by the page), or null. */
+export interface Wiring { kind: string; mark: string; summary: string; fix: string[] | null }
 export interface TargetReport {
+  /** Doctor's reading of this folder. */ wiring: Wiring;
   id: string; dir: string; doc: string; docExists: boolean; optIn: boolean; copy: CopyInfo | null; /** null unless the folder is unmanaged and the library is built. */ adoptable: Adoptable | null; verification: Verification | null; kind: string; health: string;
   resolvedTarget: string | null; feeds: Feeds; /** The set this agent reads, when feeds is set. */ set: string | null; entries: number | null; match: 'matches' | 'differs' | 'unknown';
 }
@@ -68,6 +73,30 @@ export interface ProjectReport {
   project: ProjectRef; readAt: string; deployment: Resolution; targets: TargetReport[];
   state: 'available' | 'missing' | 'unreadable'; warnings: string[];
 }
+/** How each worktree of a project's repository wires its agents' skills; read when a project is opened, not with the catalogue. targets holds only agents whose folder exists. gone = git lists it but its folder is missing. */
+export interface WorktreeReport {
+  total: number;
+  rows: { path: string; branch: string | null; main: boolean; current: boolean; gone: boolean; targets: Record<string, { kind: string; mark: string }> }[];
+  /** How many worktrees have a folder for each agent. */ folders: Record<string, number>;
+}
+export type ExplainStepId = 'source' | 'merge' | 'set' | 'delivery' | 'rules' | 'shadow' | 'listing';
+/** ok and degraded reach the agent (degraded with a caveat); lost does not; skipped was not reached because an earlier step lost the skill. fix is the argv of a command that mends it (never run by the page), or null. */
+export interface ExplainStep { id: ExplainStepId; status: 'ok' | 'degraded' | 'lost' | 'skipped'; summary: string; fix: string[] | null }
+/** Why one skill does or does not reach one agent in a project, as `agentforge explain --json` says it. steps is always all seven, in order; lostAt is the first lost step, or null. */
+export interface Explanation {
+  skill: string; target: string; projectRoot: string; folder: string; wiring: { kind: string; mark: string };
+  steps: ExplainStep[]; reaches: boolean; lostAt: ExplainStepId | null; degraded: boolean; verdict: string;
+}
+/** A rule a suggested set would store, as `set create` takes it. */
+export interface SuggestedRule { type: 'skill' | 'name' | 'source' | 'category'; value: string; exclude?: boolean }
+/** One category in the library: how many skills, and the description characters they cost against the listing budget. */
+export interface SuggestGroup { name: string; skills: number; chars: number }
+/** What preferring categories would give. command is the argv after "agentforge" for `set create`, or null for an empty set; the editor shows it and never runs it. */
+export interface SetProposal {
+  rules: SuggestedRule[]; skills: number; chars: number; fits: boolean; cut: string[]; skippedCategories: string[]; command: string[] | null;
+}
+/** The read behind GET /api/v1/set-suggest?name=&prefer=. proposal is null unless categories were preferred. Nothing is written. */
+export interface SetSuggestion { budgetChars: number; groups: SuggestGroup[]; unknown: string[]; proposal: SetProposal | null }
 /** added: new in the library. removed: gone. changed: the content differs. moved: the same content, from another source. */
 export interface LockChanges { builtAt: string; first: boolean; added: string[]; removed: string[]; changed: string[]; moved: string[] }
 export interface Catalog {
@@ -85,6 +114,10 @@ export interface Catalog {
   sets: SetInfo[];
   /** What is set aside from the personal folders now. */
   setAside: SetAsideItem[];
+  /** Library skills a link to the vault does not reach, and how many sources they come from. null when no project links to the vault, nothing is missing, or the library could not be merged. The names are not carried. */
+  vaultGap: { skills: number; sources: number } | null;
+  /** Nodus-format skills left out of the library because they need the Nodus app, with what each needs. They stay in skills (found in a source) and are not in winnerIds. Empty when the library could not be merged. */
+  notAdapted: { name: string; sourceId: string; needs: string[] }[];
 }
 export interface CompareSide { id: string; sourceId: string; name: string; relativePath: string; digest: string | null; changedAt: string | null; fileCount: number | null; scriptCount: number | null }
 export interface DiffHunk { type: 'same' | 'add' | 'del' | 'skip'; text?: string; count?: number; a?: number; b?: number }
@@ -96,7 +129,7 @@ export interface SkillComparison {
 }
 export interface SkillDocument { id: string; sourceId: string; relativePath: string; text: string; readAt: string }
 
-export type ChangeKind = 'source.attach' | 'source.detach' | 'source.fetch' | 'library.prefer' | 'library.keep' | 'library.unkeep' | 'library.rekeep' | 'library.order' | 'library.rebuild' | 'project.add' | 'project.forget' | 'project.wire' | 'project.verify' | 'set.save' | 'set.remove' | 'skill.setaside' | 'skill.restore' | 'project.adopt';
+export type ChangeKind = 'source.attach' | 'source.detach' | 'source.fetch' | 'library.prefer' | 'library.keep' | 'library.unkeep' | 'library.rekeep' | 'library.order' | 'library.rebuild' | 'project.add' | 'project.forget' | 'project.wire' | 'project.verify' | 'set.save' | 'set.remove' | 'skill.setaside' | 'skill.restore' | 'project.adopt' | 'user.link' | 'tidy.apply' | 'tidy.undo';
 export interface Change { kind: ChangeKind; args?: Record<string, unknown> }
 export interface ChangeLine { tone: 'add' | 'remove' | 'change' | 'note' | 'warn'; text: string }
 export interface ChangePreview { kind: ChangeKind; title: string; lines: ChangeLine[]; conflicts: string[]; ok: boolean; args?: Record<string, unknown> }
