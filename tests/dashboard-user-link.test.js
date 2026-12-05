@@ -73,3 +73,18 @@ test('user.link: an unknown agent is refused', t => {
   assert.equal(preview.ok, false);
   assert.match(preview.conflicts.join(' '), /Choose an agent/);
 });
+
+test('user.link: a home folder that points elsewhere is left as it is, and the text does not offer Repoint', t => {
+  const f = fixture(t);
+  const svc = new WriteService(f.options);
+  assert.equal(svc.apply([{ kind: 'library.rebuild' }]).results[0].status, 'applied');
+  const elsewhere = path.join(f.root, 'elsewhere-skills');
+  fs.mkdirSync(elsewhere, { recursive: true });
+  fs.mkdirSync(path.join(f.homedir, '.codex'), { recursive: true });
+  fs.symlinkSync(elsewhere, path.join(f.homedir, '.codex', 'skills'), 'junction');
+  const preview = svc.preview({ kind: 'user.link', args: { target: 'codex', set: null } });
+  assert.equal(preview.ok, false);
+  const said = preview.conflicts.join(' ');
+  assert.match(said, /left the home folder as it is/);
+  assert.ok(!/Repoint/.test(said), said);
+});

@@ -42,6 +42,9 @@ const KINDS = ['source.attach', 'source.detach', 'source.fetch', 'library.prefer
 const TIDY_MANIFEST = 'manifest.json';
 /** Most names a tidy line spells out. A longer list is only counted. */
 const MAX_NAMES = 20;
+/** The core's refusal code when no user-level folder is managed, and the sentence the tray looks for (store.ts HOME_NOT_MANAGED). */
+const TIDY_NO_USER_LEVEL = 'TIDY_NO_USER_LEVEL';
+const HOME_NOT_MANAGED = 'The home folder is not managed yet.';
 const LINK_TYPES = ['auto', 'junction', 'symlink', 'copy'];
 const list = (names, max = 6) => names.length <= max ? names.join(', ') : `${names.slice(0, max).join(', ')} and ${names.length - max} more`;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -695,7 +698,7 @@ class WriteService {
     if (plan) {
       for (const a of plan.actions) lines.push(describeAction(a, home, library, this.primary(), label));
       for (const n of plan.notes) lines.push({ tone: 'note', text: `${target}: ${humanNote(n, label)}` });
-      for (const c of plan.conflicts) conflicts.push(`${target}: ${humanConflict(c, false)}`);
+      for (const c of plan.conflicts) conflicts.push(`${target}: ${humanConflict(c, false, true)}`);
       if (!setName) lines.push({ tone: 'warn', text: `Every session of ${TOOL_NAMES[target] || target} will carry the whole library, every description of it, and most will not fit. A set holds fewer.` });
       if (!lines.some(l => l.tone !== 'note' && l.tone !== 'warn')) lines.push({ tone: 'note', text: 'Already wired. Nothing to change.' });
     }
@@ -724,7 +727,7 @@ class WriteService {
     try { plan = planNow(); }
     catch (e) {
       // Not a repository with other worktrees, or no user-level folder to read the skills from: a reason, not a failure.
-      if (e instanceof AgentforgeError) return { title, lines: [], conflicts: [e.message], ok: false, args: { projectId: p.id, target }, run: () => {} };
+      if (e instanceof AgentforgeError) return { title, lines: [], conflicts: [e.code === TIDY_NO_USER_LEVEL ? `${HOME_NOT_MANAGED} Wire ${TOOL_NAMES[target] || target} in your home folder first.` : e.message], ok: false, args: { projectId: p.id, target }, run: () => {} };
       throw e;
     }
     const lines = [], conflicts = [];
@@ -753,9 +756,9 @@ class WriteService {
       const user = Object.values(plan.userLevel).find(u => u.ok);
       if (user) lines.push({ tone: 'note', text: `The skills still come from ${user.folder} (a ${user.kind}), which every project of this agent reads.` });
       lines.push({ tone: 'note', text: `Nothing is deleted. Undo puts every link and folder back exactly, from the record kept in ${tidied}.` });
+      const [from, to] = [driveOf(p.path), driveOf(tidied)];
+      if (moves.length && from && to && from !== to) lines.push({ tone: 'warn', text: `${p.path} is on drive ${from}: and ${tidied} is on drive ${to}:, so the moves copy across drives and take longer.` });
     }
-    const [from, to] = [driveOf(p.path), driveOf(tidied)];
-    if (from && to && from !== to) lines.push({ tone: 'warn', text: `${p.path} is on drive ${from}: and ${tidied} is on drive ${to}:, so the moves copy across drives and take longer.` });
 
     return { title, lines, conflicts, ok: conflicts.length === 0, args: { projectId: p.id, target },
       run: () => {
@@ -857,9 +860,12 @@ function humanNote(n, label = 'the library') {
     .replace(/is shared with (\w+) and planned there/, 'is the same folder as $1; set up once')
     .replace(/: copy is up to date/, ' is a copy and is up to date');
 }
-function humanConflict(c, repoint) {
+function humanConflict(c, repoint, home = false) {
   const r = c.reason || String(c);
-  if (/another source|broken link/.test(r)) return repoint ? r : `${rel('', c.path)} points somewhere else. Use Repoint to link it to the library instead.`;
+  if (/another source|broken link/.test(r)) {
+    if (home) return `${rel('', c.path)} points somewhere else. This step left the home folder as it is.`;
+    return repoint ? r : `${rel('', c.path)} points somewhere else. Use Repoint to link it to the library instead.`;
+  }
   if (/a file is in the way/.test(r)) return `${c.path} is a file. Move it aside first.`;
   return r;
 }

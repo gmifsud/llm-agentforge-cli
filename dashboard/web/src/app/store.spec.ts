@@ -80,6 +80,34 @@ describe('client state', () => {
     expect(store.blocked()).toBe(true);
   });
 
+  it('a tidy refused for an unmanaged home folder waits for the home link queued before it; alone it is blocked', async () => {
+    const homeRefusal = { kind: 'tidy.apply', title: 'Tidy', lines: [], ok: false, conflicts: ['The home folder is not managed yet. Wire Codex in your home folder first.'] };
+    const answer = async () => {
+      for (let n = 0; n < 4; n++) {
+        for (const req of http.match('/api/v1/changes/preview')) req.flush(req.request.body.change.kind === 'tidy.apply' ? homeRefusal : ok('Link'));
+        await Promise.resolve(); await Promise.resolve();
+      }
+    };
+    store.tidy('p1', 'codex');
+    store.linkUser('codex', null);
+    expect(store.tray().map(i => i.change.kind)).toEqual(['user.link', 'tidy.apply']);
+    expect(store.tray().map(i => i.deferred)).toEqual([false, true]);
+    await answer();
+    expect(store.tray().every(i => i.preview)).toBe(true);
+    expect(store.blocked()).toBe(false);
+
+    store.remove(store.tray()[0].uid);
+    expect(store.tray().map(i => i.deferred)).toEqual([false]);
+    expect(store.blocked()).toBe(true);
+  });
+
+  it('a tidy waits only for a home link of the same agent', async () => {
+    store.tidy('p1', 'codex');
+    store.linkUser('claude', null);
+    expect(store.tray().map(i => i.deferred)).toEqual([false, false]);
+    for (let n = 0; n < 4; n++) { for (const req of http.match('/api/v1/changes/preview')) req.flush(ok('x')); await Promise.resolve(); await Promise.resolve(); }
+  });
+
   const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
   const result = (kind: string, title: string, status: string) => ({ kind, title, status, lines: [], message: '' });
   const tray = (...items: [string, any?][]) => store.tray.set(items.map(([kind, args], i) => ({ uid: i + 1, change: { kind, args } as any, preview: ok(`${kind} ${i + 1}`) as any, error: '', deferred: false })));

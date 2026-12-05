@@ -17,6 +17,9 @@ const STAGE: Record<ChangeKind, number> = {
   'library.rebuild': 2, 'set.save': 2, 'set.remove': 3, 'project.add': 3, 'project.forget': 3, 'skill.setaside': 3, 'skill.restore': 3, 'project.wire': 4, 'project.adopt': 4, 'user.link': 4, 'project.verify': 5, 'tidy.apply': 5, 'tidy.undo': 5,
 };
 
+/** The server's refusal of a tidy while the home folder is not managed yet (write-service.js HOME_NOT_MANAGED). */
+const HOME_NOT_MANAGED = /home folder is not managed yet/i;
+
 /** Steps that stand alone, as on the server: a fetch or a check that cannot be made does not cancel the others. */
 const INDEPENDENT = new Set<ChangeKind>(['source.fetch', 'project.verify']);
 
@@ -404,6 +407,7 @@ export class Store {
         : item.change.kind === 'source.fetch' ? before.some(b => b.change.kind === 'source.attach')
         : item.change.kind === 'project.adopt' ? before.some(b => b.change.kind === 'library.rebuild')
         : item.change.kind === 'project.verify' ? before.some(b => ['project.wire', 'library.rebuild'].includes(b.change.kind))
+        : item.change.kind === 'tidy.apply' ? before.some(b => b.change.kind === 'user.link' && b.change.args?.['target'] === item.change.args?.['target'])
         : false;
       return { ...item, deferred };
     });
@@ -413,6 +417,8 @@ export class Store {
     if (item.error) return false;
     if (!item.preview) return false;
     if (item.preview.ok) return true;
+    // A tidy refused only because the home folder is not managed yet waits for the home link queued before it.
+    if (item.change.kind === 'tidy.apply') return item.deferred && item.preview.conflicts.every(c => HOME_NOT_MANAGED.test(c));
     // Waiting on an earlier queued step (a library a rebuild will create, a source an attach will add) is not a block.
     return item.deferred && item.preview.conflicts.every(c => /library has not been built|No Git source called|has not been built yet|No set called|does not exist yet\. Wire the agent first/i.test(c));
   }

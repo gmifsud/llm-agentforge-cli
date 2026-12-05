@@ -102,11 +102,11 @@
       }
     </fieldset>
     @if (wireTargets().has('antigravity')) { <p class="fine">Antigravity does not follow links, so .agents/skills becomes a copy. Refresh it after the library changes.</p> }
-    <label class="inline"><input type="checkbox" [checked]="wireDocs()" (change)="wireDocs.set($any($event.target).checked)"> Write the instruction file if it is missing</label>
+    <label class="inline"><input type="checkbox" [disabled]="wireHome() && !!homeTarget()" [checked]="wireDocs()" (change)="wireDocs.set($any($event.target).checked)"> Write the instruction file if it is missing</label>
     @if (homeTarget(); as home) {
       <label class="inline"><input type="checkbox" [checked]="wireHome()" (change)="wireHome.set($any($event.target).checked)"> Also wire my home folder</label>
       @if (wireHome()) {
-        <p class="fine">This links {{ agents[home] }}'s own skills folder in your home folder, so it applies to every project {{ agents[home] }} opens, not just this one. Nothing is wired in this project by this step.</p>
+        <p class="fine">This links {{ agents[home] }}'s own skills folder in your home folder, so it applies to every project {{ agents[home] }} opens, not just this one. Nothing is wired in this project by this step, so the instruction file and copy options do not apply.</p>
         @if (s.catalog()?.sets?.length) {
           <label class="inline">What {{ agents[home] }} reads there
             <select [value]="wireHomeSet()" (change)="wireHomeSet.set($any($event.target).value)" aria-label="What the home folder reads">
@@ -117,7 +117,7 @@
         }
       }
     }
-    <label class="inline"><input type="checkbox" [checked]="wireCopy()" (change)="wireCopy.set($any($event.target).checked)"> Copy the skills instead of linking</label>
+    <label class="inline"><input type="checkbox" [disabled]="wireHome() && !!homeTarget()" [checked]="wireCopy()" (change)="wireCopy.set($any($event.target).checked)"> Copy the skills instead of linking</label>
     @if (wireCopy()) { <p class="fine">A copy does not follow later changes to the library.</p> }
     <div class="actions">
       <button type="submit" class="primary" [disabled]="!wireTargets().size || s.changesLocked()">Wire</button>

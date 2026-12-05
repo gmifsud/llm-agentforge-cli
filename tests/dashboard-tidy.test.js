@@ -175,7 +175,7 @@ test('tidy.apply: with no user-level folder the refusal is a conflict, not an er
   fs.rmSync(path.join(w.homedir, '.codex', 'skills'), { recursive: true, force: true });
   const preview = w.svc.preview({ kind: 'tidy.apply', args: { projectId: w.projectId, target: 'codex' } });
   assert.equal(preview.ok, false);
-  assert.match(preview.conflicts.join(' '), /agentforge link --user --target codex/);
+  assert.match(preview.conflicts.join(' '), /The home folder is not managed yet\. Wire Codex in your home folder first\./);
   assert.equal(w.svc.apply([{ kind: 'tidy.apply', args: { projectId: w.projectId, target: 'codex' } }]).results[0].status, 'refused');
 });
 
@@ -214,5 +214,16 @@ test('tidy.apply: the project and the tidied folder on different drives warn onc
 test('tidy.apply: on the same drive there is no cross-drive warning', t => {
   const w = world(t);
   const preview = w.svc.preview({ kind: 'tidy.apply', args: { projectId: w.projectId, target: 'codex' } });
+  assert.ok(!preview.lines.some(l => /across drives/.test(l.text)), text(preview));
+});
+
+test('tidy.apply: with nothing to move there is no cross-drive warning', { skip: process.platform !== 'win32' }, t => {
+  const w = world(t);
+  assert.equal(w.svc.apply([{ kind: 'tidy.apply', args: { projectId: w.projectId, target: 'codex' } }]).results[0].status, 'applied');
+  const drive = (p) => path.parse(path.resolve(p)).root[0].toUpperCase();
+  const other = ['C', 'D', 'E', 'Z'].find(d => d !== drive(w.project));
+  w.svc.paths = { ...w.svc.paths, tidiedDir: `:\\agentforge-tidied-test` };
+  const preview = w.svc.preview({ kind: 'tidy.apply', args: { projectId: w.projectId, target: 'codex' } });
+  assert.ok(preview.lines.some(l => /nothing to tidy/.test(l.text)), text(preview));
   assert.ok(!preview.lines.some(l => /across drives/.test(l.text)), text(preview));
 });
